@@ -455,7 +455,7 @@ const FUND_I_ROWS = [
     "Mar '25",
     "$125K",
     "$8.5M",
-    "Writedown",
+    "—",
     "SE Ventures (Schneider Electric), Elevate Ventures",
   ],
   [
