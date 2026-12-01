@@ -360,7 +360,7 @@ function Slide06_DesignedForOwnership() {
         callout={
           <>
             As of {currentQuarterLabel()},{" "}
-            <strong>54% of Fund I companies</strong> have markups or are
+            <strong>Over 50% of Fund I companies</strong> have markups or are
             currently raising up rounds.
           </>
         }
@@ -455,7 +455,7 @@ const FUND_I_ROWS = [
     "Mar '25",
     "$125K",
     "$8.5M",
-    "0x‡",
+    "Writedown",
     "SE Ventures (Schneider Electric), Elevate Ventures",
   ],
   [
@@ -683,7 +683,7 @@ function Slide07_FundI() {
             color: COLORS.ink,
           }}
         >
-          † Currently raising &nbsp;&nbsp;‡ Written off (dissolved Nov &apos;26)
+          † Currently raising
         </div>
       </div>
 
