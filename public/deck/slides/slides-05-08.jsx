@@ -360,7 +360,7 @@ function Slide06_DesignedForOwnership() {
         callout={
           <>
             As of {currentQuarterLabel()},{" "}
-            <strong>60% of Fund I companies</strong> have markups or are
+            <strong>Over 50% of Fund I companies</strong> have markups or are
             currently raising up rounds.
           </>
         }
