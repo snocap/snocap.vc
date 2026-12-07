@@ -1,0 +1,134 @@
+---
+// snocap.vc/card/<slug>: a partner's contact page. Phones go straight to the
+// contact sheet (the .vcf); everyone else sees the card and a Save button.
+import Layout from "layouts/Layout.astro";
+import Button from "components/button/Button.astro";
+import { team, type TeamMember } from "data/team";
+
+export function getStaticPaths() {
+  return team.map((member) => ({
+    params: { slug: member.slug },
+    props: { member },
+  }));
+}
+
+const { member } = Astro.props as { member: TeamMember };
+const vcf = `/card/${member.slug}.vcf`;
+const phoneLabel = member.phone?.replace(
+  /^\+1(\d{3})(\d{3})(\d{4})$/,
+  "($1) $2-$3",
+);
+---
+
+<Layout
+  slim={true}
+  title={`${member.name} | SNØCAP`}
+  description={`${member.name}, ${member.title} at SNØCAP. Save the contact card.`}
+  ogImage={member.image}
+>
+  <section class="card-page">
+    <div class="card">
+      <img
+        class="headshot"
+        src={member.image}
+        alt={`${member.name}'s headshot`}
+        width="240"
+        height="240"
+      />
+      <h1>{member.name}</h1>
+      <h2>{member.title}</h2>
+      <small class="org">SNØCAP</small>
+      <ul class="details">
+        {
+          member.email && (
+            <li>
+              <a href={`mailto:${member.email}`}>{member.email}</a>
+            </li>
+          )
+        }
+        {
+          member.phone && (
+            <li>
+              <a href={`tel:${member.phone}`}>{phoneLabel}</a>
+            </li>
+          )
+        }
+      </ul>
+      <div class="actions">
+        <Button href={vcf} download={`${member.slug}.vcf`} class="save">
+          Save contact
+        </Button>
+        <Button
+          href={member.linkedinUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          LinkedIn
+        </Button>
+      </div>
+    </div>
+  </section>
+
+  <script is:inline define:vars={{ vcf }}>
+    // A scanned QR lands here on a phone: open the contact sheet once. The
+    // session flag keeps the back button from bouncing into it again.
+    const key = `opened:${vcf}`;
+    if (matchMedia("(pointer: coarse)").matches && !sessionStorage[key]) {
+      sessionStorage[key] = "1";
+      location.href = vcf;
+    }
+  </script>
+</Layout>
+
+<style>
+  .card-page {
+    display: flex;
+    justify-content: center;
+    padding: 4rem var(--gutter-width) 6rem;
+  }
+  .card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 0.75rem;
+    max-width: 28rem;
+    width: 100%;
+  }
+  .headshot {
+    width: 15rem;
+    height: 15rem;
+    object-fit: cover;
+    border-radius: 50%;
+    margin-bottom: 1rem;
+  }
+  .org {
+    font-family: var(--font-family-mono);
+    letter-spacing: 0.1em;
+    color: var(--color-tertiary);
+  }
+  .details {
+    list-style: none;
+    margin: 0.5rem 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+  .details a {
+    color: var(--color-primary);
+  }
+  .actions {
+    display: flex;
+    gap: 1rem;
+    margin-top: 1.5rem;
+  }
+  .actions :global(.button) {
+    font-size: 1rem;
+    padding: 0.25rem 1.25rem;
+  }
+  .actions :global(.save) {
+    background-color: var(--color-primary);
+    color: var(--color-secondary);
+  }
+</style>
