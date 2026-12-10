@@ -18,6 +18,7 @@ actions that write back to Airtable.
 | `POST …/signout` (session + CSRF)        | Clears the session cookie                                       |
 | `POST …/suggest` (session + CSRF)        | Asks KB for a suggested comment; `202 {ok, id}`                 |
 | `GET …/suggest/<id>` (session + CSRF)    | That suggestion: `pending`, `done` with its text, or a reason   |
+| `POST …/interpret` (session + CSRF)      | One voice turn: KB's `{say, action}` (see Voice mode)           |
 
 ## No Airtable token of its own
 
@@ -192,6 +193,57 @@ hardcoded or cached, so an option added in Airtable shows on the next reload.
 The options carry their own colors for both OS themes (an open select's popup
 once drew white text on white); `src/options.test.ts` holds both pairs to AA
 contrast.
+
+## Voice mode
+
+For reviewing hands-free (Jon in the car: Chrome on his Android phone or the
+car's Android box). Tap **Voice** in the top bar; that tap is the gesture the
+browser needs for the microphone. Tap it again, or say "stop", to end it. It
+uses only the browser's own speech (`SpeechRecognition`, Android's Google
+recognizer, and `speechSynthesis`, the phone's voices), and holds a Screen
+Wake Lock while on. Without `FOLLOWUP_SUGGEST_SECRET` the button is not
+rendered and `POST …/interpret` answers `404`.
+
+It is turn-based and never listens while it speaks: the page speaks, listens
+for one utterance, acts, and speaks again. The layout drops to one card with
+large type and no chips, the same on a phone and a car screen.
+
+- **Each card opens with a spoken summary** (`cardSummary`, `src/client.ts`):
+  who, the status, the last touch and when, and KB's suggestion once it has
+  landed. Voice mode asks for the suggestion of the card it opens and the one
+  after it, so it is usually ready by the time Jon gets there. The card's
+  history and contacts load as it opens, so KB can answer from them.
+- **Simple commands never leave the page** (`voiceCommand`): next / skip,
+  previous / back, repeat, yes, no / cancel, stop. Only the whole utterance
+  counts, so "next steps with Dana" goes to KB.
+- **Everything else is one KB turn**: `POST …/interpret` (session + CSRF, like
+  Make suggestion) proxies to `api.sno.llc/followup/interpret` with the same
+  shared secret and the signed-in user as the requester (`src/interpret.ts`).
+  The page sends the card (status, facts, the "Last:" line, contacts, history,
+  KB's suggestion), the current draft, that card's last 8 turns of
+  conversation (`pushTurn`), and any LinkedIn facts already fetched. KB answers
+  `{say, action}`; the action is one of next, prev, search, open_history,
+  open_contact, set_draft, post or none, and the card on screen follows it.
+- **Questions are answered, never acted on.** "When did we last email her?",
+  "what did Shrina say on this one?" get a short spoken answer from the card's
+  data, or a plain "the card doesn't show that". A question never changes the
+  draft and never posts: both kernelbot and the page (`isQuestion`,
+  `guardVoiceAction`) drop a set_draft or post that comes back on one.
+- **LinkedIn questions** ("is she still at Goldman?", "what's his title now?")
+  make kernelbot run its LinkedIn lookup for that contact, on the requester's
+  own LinkedIn account, only when the question needs it. What it found shows
+  on the card (`LinkedIn · Name: title at company`) and is kept for the browser
+  session, so a follow-up does not look again.
+- **Dictating** ("tell Nate to send Dana the Q3 letter", "change Friday to
+  Monday") replaces the comment box with KB's full draft and reads it out.
+- **Posting needs a read-back and a yes.** "Post it" reads the comment back
+  and asks; only a "yes" (or "confirm") submits it, through the same
+  `POST …/action` and `submitFlow` as the button, so it posts as the signed-in
+  user. Anything else cancels the pending post. After a post the deck moves on
+  and reads the next card.
+
+A turn is about 2 seconds in kernelbot (quick tier, no tools); a LinkedIn
+question takes two model calls plus the lookup.
 
 ## Attachments
 

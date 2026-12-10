@@ -50,6 +50,10 @@ export const OAUTH_PATH = `${TOOL_PATH}/oauth`;
 /** KB's "Make suggestion" API (kernelbot, src/local/api/routes/followup-suggest.ts):
  * POST {campaign, requester} → 202 {id}; GET /<id> → {status, text | error}. */
 export const SUGGEST_API = "https://api.sno.llc/followup/suggest";
+/** KB's voice-mode API (kernelbot, src/local/api/routes/followup-interpret.ts):
+ * POST {requester, transcript, draft, card, history, linkedin, people} →
+ * 200 {say, action, linkedin?, ms}. Same secret as SUGGEST_API. */
+export const INTERPRET_API = "https://api.sno.llc/followup/interpret";
 export const REDIRECT_URI = `${ORIGIN}${OAUTH_PATH}/callback`;
 
 /** What a submit may carry. maxBytes is Airtable's uploadAttachment limit: the
