@@ -3,6 +3,7 @@
     LP follow-ups · <span data-position>1</span> of {{ total }}
   </div>
   <div class="topbar-actions">
+    {{{ voice }}}
     <button class="ghost" type="button" data-search-open title="Search ( / )">
       Search
     </button>
@@ -24,10 +25,16 @@
 </div>
 <div class="progress"><span data-bar style="width: 0"></span></div>
 <p class="result error" data-not-found hidden></p>
+<div class="voice-panel" data-voice-panel role="status" hidden>
+  <div class="mono" data-voice-state>Voice</div>
+  <div class="voice-heard" data-voice-heard></div>
+  <div class="voice-said" data-voice-said></div>
+</div>
 <div
   data-deck
   data-detail-path="{{ detailPath }}"
   data-suggest-path="{{ suggestPath }}"
+  data-interpret-path="{{ interpretPath }}"
   data-csrf="{{ csrf }}"
   data-user="{{ userId }}"
   data-people="{{ people }}"
@@ -91,9 +98,11 @@
     // same show() serve the phone, where the row is one card wide.
     const SLOT_PX = 416;
     let visible = 1;
+    // Voice mode (below): one large card, whatever the width.
+    const voice = { on: false };
     function measure() {
       const width = document.documentElement.clientWidth - 28;
-      visible = visibleCount(width, SLOT_PX);
+      visible = voice.on ? 1 : visibleCount(width, SLOT_PX);
       document.documentElement.style.setProperty("--visible", String(visible));
       document.documentElement.classList.toggle("wide", visible > 1);
     }
@@ -157,6 +166,7 @@
         box.focus({ preventScroll: true });
         box.select();
       }
+      deck.dispatchEvent(new CustomEvent("card-shown", { detail: at }));
     }
     document.querySelector("[data-first]").onclick = () => show(0);
     document.querySelector("[data-prev]").onclick = () => show(at - 1);
@@ -605,6 +615,31 @@
       // the macro rules. Nothing posts; a failure shows under the button.
       const suggestChip = form.querySelector(".chip[data-suggest]");
       let suggesting = false;
+      // What voice mode may do to this card's box: read it, replace it with
+      // KB's draft (no focus, so no keyboard pops up), ask for a suggestion,
+      // and submit through the same submitFlow as the button.
+      form.kbVoice = {
+        draft: () =>
+          box.value.trim() === PREFILL.trim() ? "" : box.value.trim(),
+        setDraft: (text) => {
+          box.value = text;
+          lastMacro = null;
+          remember(people.filter((p) => text.includes("@" + p.name)));
+          syncButton();
+        },
+        suggest: () => {
+          if (suggestChip && !suggesting && !form.dataset.suggestion) {
+            suggestChip.click();
+          }
+        },
+        post: () =>
+          new Promise((done) => {
+            form.addEventListener("submitted", (e) => done(e.detail), {
+              once: true,
+            });
+            form.requestSubmit();
+          }),
+      };
       suggestChip?.addEventListener("click", () => {
         if (busy || suggesting) return;
         const path = deck.dataset.suggestPath;
@@ -636,11 +671,18 @@
           wait: (ms) => new Promise((done) => setTimeout(done, ms)),
           // KB writes mentions as @Name; the people named become real
           // mentions on submit, like a picked one.
-          fill: (text) =>
+          fill: (text) => {
+            form.dataset.suggestion = text;
+            if (voice.on) {
+              // Not focused in voice mode: the keyboard would cover the card.
+              if (!form.kbVoice.draft()) form.kbVoice.setDraft(text);
+              return;
+            }
             fill(
               text,
               people.filter((p) => text.includes("@" + p.name)),
-            ),
+            );
+          },
           detail: (text) => {
             result.className = text ? "result error" : "result";
             result.textContent = text;
@@ -703,7 +745,7 @@
           ),
         );
         const card = form.closest(".card");
-        await submitFlow({
+        const posted = await submitFlow({
           files: attached.map((a) => a.file),
           maxBytes: limits.maxBytes,
           lock,
@@ -720,10 +762,396 @@
               clearAttached();
               submit.textContent = "Post comment";
               lock(false);
-              show(cards.indexOf(card) + 1, true);
+              show(cards.indexOf(card) + 1, !voice.on);
             }, 900),
         });
+        form.dispatchEvent(
+          new CustomEvent("submitted", {
+            detail: { ok: posted, message: result.textContent },
+          }),
+        );
       });
+    });
+
+    // ── Hands-free voice mode ───────────────────────────────────────────
+    // Turn-based: the page speaks, then listens for one utterance, then acts;
+    // it never listens while it speaks. Next / previous / repeat / yes / no /
+    // stop are handled here; anything else is one KB turn (POST …/interpret).
+    // A question is only ever answered; a post needs a read-back and a yes.
+    const Recognition =
+      window.SpeechRecognition || window.webkitSpeechRecognition;
+    const toggle = document.querySelector("[data-voice-toggle]");
+    const panel = document.querySelector("[data-voice-panel]");
+    const stateLine = panel.querySelector("[data-voice-state]");
+    const heardLine = panel.querySelector("[data-voice-heard]");
+    const saidLine = panel.querySelector("[data-voice-said]");
+    const histories = new Map();
+    const LINKEDIN_KEY = "followup-linkedin";
+    let linkedin = {};
+    try {
+      linkedin = JSON.parse(sessionStorage.getItem(LINKEDIN_KEY) || "{}");
+    } catch {}
+    let lastSaid = "";
+    let pendingPost = false;
+    let wakeLock = null;
+    let recognition = null;
+
+    function setState(text) {
+      stateLine.textContent = text;
+    }
+
+    async function holdWake() {
+      try {
+        wakeLock = await navigator.wakeLock?.request("screen");
+      } catch {}
+    }
+    document.addEventListener("visibilitychange", () => {
+      if (voice.on && document.visibilityState === "visible") holdWake();
+    });
+
+    function speak(text) {
+      lastSaid = text || lastSaid;
+      saidLine.textContent = text;
+      if (!text) return Promise.resolve();
+      setState("Speaking…");
+      return new Promise((done) => {
+        const u = new SpeechSynthesisUtterance(text);
+        u.lang = "en-US";
+        u.rate = 1.05;
+        // Android can drop an utterance's end event; never hang the loop on it.
+        const guard = setTimeout(done, 4000 + text.length * 90);
+        u.onend = u.onerror = () => {
+          clearTimeout(guard);
+          done();
+        };
+        speechSynthesis.cancel();
+        speechSynthesis.speak(u);
+      });
+    }
+
+    function listen() {
+      setState("Listening…");
+      return new Promise((done) => {
+        let text = "";
+        let error = "";
+        recognition = new Recognition();
+        recognition.lang = "en-US";
+        recognition.interimResults = false;
+        recognition.maxAlternatives = 1;
+        recognition.continuous = false;
+        recognition.onresult = (e) => {
+          text = e.results[0][0].transcript || "";
+        };
+        recognition.onerror = (e) => {
+          error = e.error || "error";
+        };
+        recognition.onend = () => {
+          recognition = null;
+          done({ text: text.trim(), error });
+        };
+        try {
+          recognition.start();
+        } catch {
+          done({ text: "", error: "busy" });
+        }
+      });
+    }
+
+    function current() {
+      return cards[at];
+    }
+
+    // The card as KB reads it: what is on screen plus, once loaded, the
+    // contacts and the merged history.
+    function cardData(card) {
+      const text = (el) =>
+        el ? el.textContent.replace(/\s+/g, " ").trim() : "";
+      const facts = {};
+      card.querySelectorAll(".facts > div").forEach((d) => {
+        facts[text(d.querySelector("dt"))] = text(d.querySelector("dd"));
+      });
+      const contacts = [...card.querySelectorAll(".contacts .contact")]
+        .map((c) => {
+          const out = { name: text(c.firstElementChild) };
+          c.querySelectorAll("a[href]").forEach((a) => {
+            const href = a.getAttribute("href");
+            if (href.startsWith("mailto:")) out.email = href.slice(7);
+            else if (href.startsWith("tel:")) out.phone = href.slice(4);
+            else if (/linkedin\.com/i.test(href)) out.linkedin = href;
+          });
+          return out;
+        })
+        .filter((c) => c.name && !/^No primary contacts/.test(c.name));
+      const history = [...card.querySelectorAll(".timeline li")]
+        .slice(0, 30)
+        .map((li) =>
+          [
+            text(li.querySelector(".meta")),
+            text(li.querySelector(".title")),
+            text(li.querySelector(".body")),
+          ]
+            .filter(Boolean)
+            .join(" — ")
+            .slice(0, 600),
+        );
+      return {
+        name: text(card.querySelector("h2")),
+        lp: text(card.querySelector(".lp")),
+        status: text(card.querySelector(".card-info > .mono"))
+          .split(" · ")
+          .slice(1)
+          .join(" · "),
+        facts,
+        latest: text(card.querySelector(".latest")),
+        contacts,
+        history,
+        suggestion: card.querySelector("form.actions").dataset.suggestion || "",
+      };
+    }
+
+    function summaryOf(card) {
+      const d = cardData(card);
+      return cardSummary({
+        name: d.name,
+        lp: d.lp,
+        status: d.status,
+        latest: d.latest,
+        nextTouch: d.facts["Next touch"] || "",
+        suggestion: d.suggestion,
+      });
+    }
+
+    // Opens the card's history and waits (briefly) for it to load, so KB
+    // has the contacts and timeline to answer from.
+    function loadDetail(card) {
+      const more = card.querySelector("details.more");
+      if (
+        more.dataset.loaded &&
+        !card.querySelector("[data-detail]").textContent.startsWith("Loading")
+      ) {
+        return Promise.resolve();
+      }
+      return new Promise((done) => {
+        const t = setTimeout(done, 5000);
+        card.addEventListener(
+          "detail-loaded",
+          () => (clearTimeout(t), done()),
+          { once: true },
+        );
+        more.open = true;
+      });
+    }
+
+    function renderLinkedIn(card) {
+      const names = cardData(card).contacts.map((c) => c.name.toLowerCase());
+      const facts = Object.values(linkedin).filter((f) =>
+        names.includes(f.contact.toLowerCase()),
+      );
+      let box = card.querySelector(".linkedin-facts");
+      if (!facts.length) return box?.remove();
+      if (!box) {
+        box = document.createElement("div");
+        box.className = "linkedin-facts";
+        card.querySelector(".latest").after(box);
+      }
+      box.replaceChildren(
+        ...facts.map((f) => {
+          const line = document.createElement("div");
+          line.textContent = f.found
+            ? `LinkedIn · ${f.contact}: ${[f.title, f.company].filter(Boolean).join(" at ") || f.headline || "profile found"}${f.connection ? ` · ${f.connection}` : ""}`
+            : `LinkedIn · ${f.contact}: not found${f.note ? ` (${f.note})` : ""}`;
+          return line;
+        }),
+      );
+    }
+
+    async function announce(prefix = "") {
+      const card = current();
+      const next = cards[at + 1];
+      card.querySelector("form.actions").kbVoice.suggest();
+      if (next) next.querySelector("form.actions").kbVoice.suggest();
+      renderLinkedIn(card);
+      const loading = loadDetail(card);
+      await speak((prefix ? prefix + " " : "") + summaryOf(card));
+      await loading;
+    }
+
+    async function move(index, prefix = "") {
+      if (index < 0 || index >= cards.length) {
+        return speak(
+          index < 0 ? "This is the first one." : "That was the last one.",
+        );
+      }
+      pendingPost = false;
+      show(index);
+      return announce(prefix);
+    }
+
+    async function postDraft() {
+      const form = current().querySelector("form.actions");
+      setState("Posting…");
+      const posted = new Promise((done) =>
+        deck.addEventListener("card-shown", done, { once: true }),
+      );
+      const outcome = await form.kbVoice.post();
+      if (!outcome.ok) {
+        return speak("That didn't post. " + (outcome.message || "Try again."));
+      }
+      await Promise.race([
+        posted,
+        new Promise((done) => setTimeout(done, 3000)),
+      ]);
+      return announce("Posted.");
+    }
+
+    async function ask(heard) {
+      const card = current();
+      const form = card.querySelector("form.actions");
+      const id = card.dataset.id;
+      const history = histories.get(id) || [];
+      const draft = form.kbVoice.draft();
+      setState("Thinking…");
+      let reply;
+      try {
+        const res = await fetch(deck.dataset.interpretPath, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify({
+            csrf: deck.dataset.csrf,
+            transcript: heard,
+            draft,
+            card: cardData(card),
+            history,
+            linkedin: Object.values(linkedin),
+            people: people.map((p) => p.name),
+          }),
+        });
+        reply = await res.json();
+      } catch {
+        reply = { ok: false, message: "KB did not answer." };
+      }
+      if (!reply.ok) return speak(reply.message || "KB did not answer.");
+      if (reply.linkedin && reply.linkedin.contact) {
+        linkedin[reply.linkedin.contact.toLowerCase()] = reply.linkedin;
+        try {
+          sessionStorage.setItem(LINKEDIN_KEY, JSON.stringify(linkedin));
+        } catch {}
+        renderLinkedIn(card);
+      }
+      histories.set(
+        id,
+        pushTurn(pushTurn(history, "jon", heard), "kb", reply.say),
+      );
+      const action = guardVoiceAction(
+        reply.action || { type: "none" },
+        isQuestion(heard),
+        draft,
+      );
+      const more = card.querySelector("details.more");
+      switch (action.type) {
+        case "next":
+          return move(at + 1, reply.say);
+        case "prev":
+          return move(at - 1, reply.say);
+        case "search": {
+          const hit = searchDeck(entries, action.arg, 1)[0];
+          if (hit === undefined) return speak(`I couldn't find ${action.arg}.`);
+          return move(hit);
+        }
+        case "open_history":
+        case "open_contact":
+          more.open = true;
+          if (action.type === "open_contact")
+            card.querySelector(".contacts")?.scrollIntoView({ block: "start" });
+          return speak(reply.say || "It's open.");
+        case "set_draft":
+          form.kbVoice.setDraft(action.arg);
+          return speak(`${reply.say} It says: ${action.arg.replace(/@/g, "")}`);
+        case "post":
+          pendingPost = true;
+          return speak(readBack(draft));
+        default:
+          return speak(reply.say || "Sorry, I didn't catch that.");
+      }
+    }
+
+    async function handle(heard) {
+      heardLine.textContent = "“" + heard + "”";
+      const command = voiceCommand(heard);
+      if (pendingPost) {
+        pendingPost = false;
+        if (command === "yes") return postDraft();
+        if (command === "no") return speak("Okay, not posting.");
+      }
+      if (command === "next") return move(at + 1);
+      if (command === "prev") return move(at - 1);
+      if (command === "repeat") return speak(lastSaid || summaryOf(current()));
+      if (command === "stop") return stopVoice("Voice off.");
+      if (command === "yes" || command === "no")
+        return speak("There's nothing to confirm.");
+      return ask(heard);
+    }
+
+    async function converse() {
+      let silent = 0;
+      while (voice.on) {
+        const { text, error } = await listen();
+        if (!voice.on) break;
+        if (error === "not-allowed" || error === "service-not-allowed") {
+          stopVoice("");
+          saidLine.textContent =
+            "The microphone is blocked. Allow it for snocap.vc and tap Voice again.";
+          break;
+        }
+        if (!text) {
+          // Quiet is fine; after a long quiet, a short spoken nudge.
+          if (++silent % 6 === 0)
+            await speak("Still here. Say next, or ask me something.");
+          continue;
+        }
+        silent = 0;
+        await handle(text);
+      }
+    }
+
+    function stopVoice(goodbye) {
+      voice.on = false;
+      pendingPost = false;
+      recognition?.abort();
+      speechSynthesis.cancel();
+      if (goodbye) speechSynthesis.speak(new SpeechSynthesisUtterance(goodbye));
+      wakeLock?.release().catch(() => {});
+      wakeLock = null;
+      document.documentElement.classList.remove("voice");
+      toggle.setAttribute("aria-pressed", "false");
+      panel.hidden = true;
+      measure();
+      show(at);
+    }
+
+    toggle?.addEventListener("click", async () => {
+      if (voice.on) return stopVoice("Voice off.");
+      if (!Recognition || !window.speechSynthesis) {
+        panel.hidden = false;
+        setState("Voice");
+        saidLine.textContent =
+          "This browser has no speech recognition. Use Chrome on Android.";
+        return;
+      }
+      voice.on = true;
+      toggle.setAttribute("aria-pressed", "true");
+      document.documentElement.classList.add("voice");
+      panel.hidden = false;
+      heardLine.textContent = "";
+      document.activeElement?.blur?.();
+      measure();
+      show(at);
+      holdWake();
+      await announce();
+      converse();
     });
 
     show(at);

@@ -342,3 +342,140 @@ export async function suggestFlow(
     "KB is still thinking about this one. Try Make suggestion again in a minute.",
   );
 }
+
+/** The voice commands the page handles itself, with no model call. */
+export type VoiceCommand = "next" | "prev" | "repeat" | "yes" | "no" | "stop";
+
+/** The command a whole utterance is, or null when it is anything else (which
+ * goes to KB). Only the WHOLE utterance counts, give or take "please" and
+ * filler, so "next steps with Dana" is not "next". */
+export function voiceCommand(transcript: string): VoiceCommand | null {
+  const t = transcript
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s']/gu, " ")
+    .replace(/\b(please|okay|ok|kb|hey|um|uh|the|one|card)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const words: Record<string, VoiceCommand> = {
+    next: "next",
+    "go next": "next",
+    skip: "next",
+    "next campaign": "next",
+    previous: "prev",
+    prev: "prev",
+    back: "prev",
+    "go back": "prev",
+    repeat: "repeat",
+    "say again": "repeat",
+    "say that again": "repeat",
+    again: "repeat",
+    yes: "yes",
+    yeah: "yes",
+    yep: "yes",
+    confirm: "yes",
+    "yes post": "yes",
+    "yes post it": "yes",
+    "do it": "yes",
+    no: "no",
+    nope: "no",
+    cancel: "no",
+    "don't post": "no",
+    "don't": "no",
+    stop: "stop",
+    "stop listening": "stop",
+    "voice off": "stop",
+    "that's all": "stop",
+  };
+  return words[t] ?? null;
+}
+
+/** Whether an utterance asks something rather than tells KB to do something.
+ * Speech recognition adds no "?", so this reads the opening word; "can you…"
+ * is a request. Mirrors kernelbot's followup-interpret route. */
+export function isQuestion(transcript: string): boolean {
+  const t = transcript.trim().toLowerCase();
+  if (/^(can|could|would|will) you\b/.test(t) || /^please\b/.test(t)) {
+    return false;
+  }
+  if (t.endsWith("?")) return true;
+  return /^(what|what's|whats|when|when's|who|who's|whom|whose|where|where's|why|how|how's|which|did|does|do|is|isn't|are|aren't|was|wasn't|were|has|hasn't|have|haven't|had|any|anything)\b/.test(
+    t,
+  );
+}
+
+/** KB's action as the page will carry it out. A question can only ever be
+ * answered: it never sets the draft and never starts a post, whatever came
+ * back. A post needs a draft. */
+export function guardVoiceAction(
+  action: { type: string; arg?: string },
+  question: boolean,
+  draft: string,
+): { type: string; arg?: string } {
+  if ((action.type === "set_draft" || action.type === "post") && question) {
+    return { type: "none" };
+  }
+  if (action.type === "post" && !draft.trim()) return { type: "none" };
+  if (
+    (action.type === "set_draft" || action.type === "search") &&
+    !(action.arg || "").trim()
+  ) {
+    return { type: "none" };
+  }
+  return action;
+}
+
+/** What voice mode reads of a card. */
+export interface VoiceCard {
+  name: string;
+  lp: string;
+  status: string;
+  /** The card's "Last:" line, as shown. */
+  latest: string;
+  nextTouch: string;
+  /** KB's suggested comment, once it has landed. */
+  suggestion: string;
+}
+
+/** The card's spoken opener, about two sentences: who, status, the last
+ * touch and when, and KB's suggestion when it has landed. */
+export function cardSummary(card: VoiceCard): string {
+  const who =
+    card.lp && card.lp !== card.name && !card.name.includes(card.lp)
+      ? `${card.name}, ${card.lp}`
+      : card.name;
+  const last = card.latest
+    .replace(/^Last:\s*/, "")
+    .split(" · ")
+    .filter(Boolean);
+  const touch = /^No interactions/.test(card.latest)
+    ? "Nothing logged yet."
+    : last.length
+      ? `Last touch ${last[0]}${last.length > 1 ? `: ${last.slice(1).join(", ")}` : ""}.`
+      : "";
+  const status = card.status ? ` Status ${card.status}.` : "";
+  const next = card.suggestion
+    ? ` KB suggests: ${card.suggestion.replace(/@/g, "")}`
+    : "";
+  return `${who}.${status} ${touch}${next}`.replace(/\s+/g, " ").trim();
+}
+
+/** One turn added to a card's voice conversation, keeping the last `max`, so
+ * a follow-up ("did she reply?") resolves against what was just said. */
+export function pushTurn(
+  history: { role: "jon" | "kb"; text: string }[],
+  role: "jon" | "kb",
+  text: string,
+  max = 8,
+): { role: "jon" | "kb"; text: string }[] {
+  if (!text.trim()) return history;
+  return [...history, { role, text: text.trim() }].slice(-max);
+}
+
+/** What KB reads back before a post; only a yes after this posts. */
+export function readBack(draft: string): string {
+  const said = draft
+    .replace(/@/g, "")
+    .trim()
+    .replace(/[.?!]+$/, "");
+  return `Here's the comment: ${said}. Post it?`;
+}

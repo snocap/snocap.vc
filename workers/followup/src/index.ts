@@ -54,6 +54,7 @@ import {
   DETAIL_PATH,
   SIGN_OUT_PATH,
   SUGGEST_PATH,
+  INTERPRET_PATH,
   renderDetail,
   renderError,
   renderNoAccess,
@@ -81,6 +82,7 @@ import {
 } from "./session.ts";
 import type { Session } from "./session.ts";
 import { pollSuggestion, startSuggestion } from "./suggest.ts";
+import { interpretTurn } from "./interpret.ts";
 import type { SuggestOutcome } from "./suggest.ts";
 import { readCookie } from "../../shared/cookie.ts";
 
@@ -573,6 +575,25 @@ async function handleSuggest(
   });
 }
 
+/** Voice mode's model turn, as JSON. It rides the suggest secret: without it
+ * the mic is not rendered and this answers 404. */
+async function handleInterpret(
+  request: Request,
+  session: Session,
+  config: Config,
+): Promise<Response> {
+  const outcome = config.suggestSecret
+    ? await interpretTurn(request, session, config.suggestSecret)
+    : {
+        status: 404,
+        body: { ok: false, message: "Voice mode is not set up." },
+      };
+  return Response.json(outcome.body, {
+    status: outcome.status,
+    headers: BASE_HEADERS,
+  });
+}
+
 async function route(
   request: Request,
   url: URL,
@@ -631,6 +652,8 @@ async function route(
       response = await handleAction(request, airtable, session);
     } else if (path === SUGGEST_PATH || path.startsWith(`${SUGGEST_PATH}/`)) {
       response = await handleSuggest(request, path, session, config);
+    } else if (request.method === "POST" && path === INTERPRET_PATH) {
+      response = await handleInterpret(request, session, config);
     } else if (request.method === "POST" && path === SIGN_OUT_PATH) {
       const form = await request.formData();
       if (!csrfOk(request, session, form.get("csrf"), ORIGIN)) {

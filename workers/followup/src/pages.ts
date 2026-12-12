@@ -21,12 +21,14 @@ import noticeTemplate from "./templates/notice.html";
 import reasonTemplate from "./templates/reason.html";
 import reviewTemplate from "./templates/review.html";
 import suggestChipTemplate from "./templates/suggest-chip.html";
+import voiceToggleTemplate from "./templates/voice-toggle.html";
 import timelineEntryTemplate from "./templates/timeline-entry.html";
 
 export const SIGN_OUT_PATH = `${TOOL_PATH}/signout`;
 export const ACTION_PATH = `${TOOL_PATH}/action`;
 export const DETAIL_PATH = `${TOOL_PATH}/campaign`;
 export const SUGGEST_PATH = `${TOOL_PATH}/suggest`;
+export const INTERPRET_PATH = `${TOOL_PATH}/interpret`;
 
 function layout(title: string, body: string): string {
   return renderTemplate(layoutTemplate, { title, body });
@@ -187,6 +189,8 @@ export function renderReview(
       signOutPath: SIGN_OUT_PATH,
       detailPath: DETAIL_PATH,
       suggestPath: SUGGEST_PATH,
+      interpretPath: INTERPRET_PATH,
+      voice: deck.suggest ? voiceToggleTemplate : "",
     }),
   );
 }
