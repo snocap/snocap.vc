@@ -144,10 +144,10 @@ const siteKey = import.meta.env.PUBLIC_TURNSTILE_SITE_KEY ?? "";
       </fieldset>
 
       <fieldset>
-        <legend>Documents</legend>
+        <legend class="legend--required">Documents</legend>
         <p class="field-hint">
-          Pitch deck and any supporting materials. PDF, PPTX, DOCX, XLSX, PNG,
-          or JPG — max 25 MB per file, up to 5 files.
+          Pitch deck (required) and any supporting materials. PDF, PPTX, DOCX,
+          XLSX, PNG, or JPG — max 25 MB per file, up to 5 files.
         </p>
         <label class="file-label" for="files">
           <span class="file-label-text">Choose files</span>
@@ -209,6 +209,8 @@ const siteKey = import.meta.env.PUBLIC_TURNSTILE_SITE_KEY ?? "";
 ></script>
 
 <script>
+  import { applyFilesError } from "utils/apply-files";
+
   let turnstileToken: string | null = null;
 
   (
@@ -400,8 +402,10 @@ const siteKey = import.meta.env.PUBLIC_TURNSTILE_SITE_KEY ?? "";
     }
 
     const files = Array.from(fileInput.files ?? []);
-    if (files.length > 5) {
-      showError("You can upload up to 5 files.");
+    const filesError = applyFilesError(files.length);
+    if (filesError) {
+      showError(filesError);
+      fileInput.focus();
       return;
     }
 
@@ -591,7 +595,8 @@ const siteKey = import.meta.env.PUBLIC_TURNSTILE_SITE_KEY ?? "";
     letter-spacing: 0.02rem;
   }
 
-  .field--required label::after {
+  .field--required label::after,
+  .legend--required::after {
     content: " *";
     color: var(--color-primary);
   }
