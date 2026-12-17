@@ -146,9 +146,24 @@ const siteKey = import.meta.env.PUBLIC_TURNSTILE_SITE_KEY ?? "";
       <fieldset>
         <legend class="legend--required">Documents</legend>
         <p class="field-hint">
-          Pitch deck (required) and any supporting materials. PDF, PPTX, DOCX,
-          XLSX, PNG, or JPG — max 25 MB per file, up to 5 files.
+          Your pitch deck is required: attach it, or paste a link to it below.
+          Add any supporting materials. PDF, PPTX, DOCX, XLSX, PNG, or JPG — max
+          25 MB per file, up to 5 files.
         </p>
+        <div class="field">
+          <label for="deckLink">Deck link</label>
+          <input
+            type="url"
+            id="deckLink"
+            name="deckLink"
+            inputmode="url"
+            placeholder="https://docsend.com/view/…"
+          />
+          <p class="field-hint">
+            Optional if you attach the deck. Make sure anyone with the link can
+            open it.
+          </p>
+        </div>
         <label class="file-label" for="files">
           <span class="file-label-text">Choose files</span>
           <input
@@ -209,7 +224,7 @@ const siteKey = import.meta.env.PUBLIC_TURNSTILE_SITE_KEY ?? "";
 ></script>
 
 <script>
-  import { applyFilesError } from "utils/apply-files";
+  import { applyDeckError } from "utils/apply-files";
 
   let turnstileToken: string | null = null;
 
@@ -347,6 +362,7 @@ const siteKey = import.meta.env.PUBLIC_TURNSTILE_SITE_KEY ?? "";
   const form = document.getElementById("apply-form") as HTMLFormElement;
   const submitBtn = document.getElementById("submit-btn") as HTMLButtonElement;
   const errorDiv = document.getElementById("form-error") as HTMLDivElement;
+  const deckLinkInput = document.getElementById("deckLink") as HTMLInputElement;
   const successState = document.getElementById(
     "success-state",
   ) as HTMLDivElement;
@@ -363,6 +379,17 @@ const siteKey = import.meta.env.PUBLIC_TURNSTILE_SITE_KEY ?? "";
     submitBtn.disabled = false;
     submitBtn.textContent = "Submit application";
     isSubmitting = false;
+  }
+
+  // A server-side refusal (e.g. a deck link it doesn't recognize, with the
+  // list of sources it accepts) comes after preflight has spent the Turnstile
+  // token, so get a fresh one before the applicant fixes it and resubmits.
+  function showServerError(msg: string) {
+    showError(msg);
+    turnstileToken = null;
+    (
+      window as Window & { turnstile?: { reset: () => void } }
+    ).turnstile?.reset();
   }
 
   function setStatus(msg: string) {
@@ -402,10 +429,11 @@ const siteKey = import.meta.env.PUBLIC_TURNSTILE_SITE_KEY ?? "";
     }
 
     const files = Array.from(fileInput.files ?? []);
-    const filesError = applyFilesError(files.length);
-    if (filesError) {
-      showError(filesError);
-      fileInput.focus();
+    const deckLink = ((data.get("deckLink") as string) ?? "").trim();
+    const deckError = applyDeckError(files.length, deckLink);
+    if (deckError) {
+      showError(deckError);
+      (deckLink ? deckLinkInput : fileInput).focus();
       return;
     }
 
@@ -417,6 +445,7 @@ const siteKey = import.meta.env.PUBLIC_TURNSTILE_SITE_KEY ?? "";
       company: (data.get("company") as string).trim(),
       oneLiner: (data.get("oneLiner") as string).trim(),
       website: (data.get("website") as string).trim(),
+      deckLink: deckLink,
       sectors: (data.get("sectors") as string).trim(),
       firstName: (data.get("firstName") as string).trim(),
       lastName: (data.get("lastName") as string).trim(),
@@ -443,7 +472,7 @@ const siteKey = import.meta.env.PUBLIC_TURNSTILE_SITE_KEY ?? "";
         error?: string;
       };
       if (!res.ok || !json.ok || !json.token) {
-        showError(json.error ?? "Verification failed. Please try again.");
+        showServerError(json.error ?? "Verification failed. Please try again.");
         return;
       }
       token = json.token;
@@ -466,7 +495,7 @@ const siteKey = import.meta.env.PUBLIC_TURNSTILE_SITE_KEY ?? "";
           });
           const json = (await res.json()) as { ok?: boolean; error?: string };
           if (!res.ok || !json.ok) {
-            showError(json.error ?? `Failed to upload ${files[i].name}.`);
+            showServerError(json.error ?? `Failed to upload ${files[i].name}.`);
             return;
           }
         } catch {
@@ -488,7 +517,7 @@ const siteKey = import.meta.env.PUBLIC_TURNSTILE_SITE_KEY ?? "";
       });
       const json = (await res.json()) as { ok?: boolean; error?: string };
       if (!res.ok || !json.ok) {
-        showError(json.error ?? "Submission failed. Please try again.");
+        showServerError(json.error ?? "Submission failed. Please try again.");
         return;
       }
     } catch {
