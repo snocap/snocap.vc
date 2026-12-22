@@ -69,7 +69,7 @@ export function vaultSource(repo, ref) {
     const paths = existsSync(root) ? walk(root, "", [], { skip: false }).map((p) => `${VAULT_DIR}/${p}`) : [];
     return { paths, read: (p) => readFileSync(join(repo, p)) };
   }
-  const git = (...args) => execFileSync("git", args, { cwd: repo, maxBuffer: 1 << 30 });
+  const git = (...args) => execFileSync("git", args, { cwd: repo, maxBuffer: 1 << 30, stdio: ["ignore", "pipe", "pipe"] });
   const list =
     ref === ":"
       ? git("ls-files", "-z", "--", VAULT_DIR)
@@ -179,7 +179,7 @@ export function changedPaths(a, b) {
 /** Removed plaintext paths present in the working tree or tracked in the index. */
 export function reappearedPaths(repo, removed = REMOVED_PATHS) {
   if (removed.length === 0) return [];
-  const tracked = execFileSync("git", ["ls-files", "-z", "--", ...removed], { cwd: repo })
+  const tracked = execFileSync("git", ["ls-files", "-z", "--", ...removed], { cwd: repo, stdio: ["ignore", "pipe", "pipe"] })
     .toString("utf8")
     .split("\0")
     .filter(Boolean);

@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { check } from "./check.mjs";
-import { prettierFormat } from "./cli.mjs";
+import { errorLine, prettierFormat } from "./cli.mjs";
 import { deriveKey, fileId, generateKey, keyId, parseKey, sealFile } from "./envelope.mjs";
 import { projectId } from "./layout.mjs";
 import { keyringFromEnv, openVault, rekey, seal, sealCheck, unseal, vaultSource } from "./vault.mjs";
@@ -369,4 +369,20 @@ test("diff shows plaintext changes against a ref and cleans up", () => {
   assert.match(r.stdout, /-\{ "a": 1 \}/);
   assert.match(r.stdout, /\+\{ "a": 2 \}/);
   assert.ok(!existsSync(join(dir, ".private/diff")));
+});
+
+test("an unexpected error prints its code, never a path or content", () => {
+  const err = Object.assign(new Error("EACCES: open '/x/.private/src/projects/sample/index.html' <p>Hello</p>"), {
+    code: "EACCES",
+  });
+  assert.equal(errorLine(err), "vault: unexpected error (EACCES)");
+  assert.equal(errorLine(Object.assign(new Error("Command failed: git show secret"), { status: 128 })), "vault: unexpected error (exit 128)");
+});
+
+test("a failing git call inside a command prints only the error code line", () => {
+  const { dir, env } = sealedRepo();
+  const res = cli(dir, env, "diff", "no-such-ref-sample");
+  assert.equal(res.status, 1);
+  assert.equal(res.stdout, "");
+  assert.equal(res.stderr, "vault: unexpected error (exit 128)\n");
 });

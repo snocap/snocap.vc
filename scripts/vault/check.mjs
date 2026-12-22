@@ -35,7 +35,7 @@ function checkEntries(source, problems) {
 
 /** Nothing decrypted, and no removed plaintext path, may be tracked. */
 function checkTracked(repo, removed, problems) {
-  const tracked = execFileSync("git", ["ls-files", "-z", "--", PRIVATE_DIR, ...removed], { cwd: repo })
+  const tracked = execFileSync("git", ["ls-files", "-z", "--", PRIVATE_DIR, ...removed], { cwd: repo, stdio: ["ignore", "pipe", "pipe"] })
     .toString("utf8")
     .split("\0")
     .filter(Boolean);
