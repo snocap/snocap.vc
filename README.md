@@ -41,15 +41,15 @@ SITE_CONTENT_KEY="$(<command that prints the key>)" npm run vault -- unseal
 In CI the key is a repository secret, set only on the steps that unseal or
 build.
 
-| Command                         | What it does                                                                                  |
-| ------------------------------- | --------------------------------------------------------------------------------------------- |
-| `npm run vault -- unseal`       | Decrypts `vault/` into `.private/src` (gitignored). Without a key it skips; `--strict` fails. |
-| `npm run vault -- seal`         | Formats `.private/src` with prettier and encrypts it back into `vault/`.                      |
-| `npm run vault -- seal --check` | Fails when `.private/src` and `vault/` differ, i.e. an edit was not sealed.                   |
-| `npm run vault:check`           | Keyless structural check of `vault/` (`--staged` checks the index instead).                   |
-| `npm run vault -- diff [<ref>]` | Plaintext diff of `vault/` at `<ref>` against the working tree. Local terminal only.          |
-| `npm run vault -- rekey`        | Re-encrypts everything with `SITE_CONTENT_KEY_NEXT`.                                          |
-| `npm run vault -- clean`        | Deletes `.private`.                                                                           |
+| Command                         | What it does                                                                                    |
+| ------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `npm run vault -- unseal`       | Decrypts `vault/` into `.private/src` (gitignored). Without a key it skips; `--strict` fails.   |
+| `npm run vault -- seal`         | Encrypts `.private/src` back into `vault/`; formats it first, except `projects/` and `shared/`. |
+| `npm run vault -- seal --check` | Fails when `.private/src` and `vault/` differ, i.e. an edit was not sealed.                     |
+| `npm run vault:check`           | Keyless structural check of `vault/` (`--staged` checks the index instead).                     |
+| `npm run vault -- diff [<ref>]` | Plaintext diff of `vault/` at `<ref>` against the working tree. Local terminal only.            |
+| `npm run vault -- rekey`        | Re-encrypts everything with `SITE_CONTENT_KEY_NEXT`.                                            |
+| `npm run vault -- clean`        | Deletes `.private`.                                                                             |
 
 A leaked key means a rekey, and the old ciphertext stays in git history, so a
 rekey alone does not undo a leak.

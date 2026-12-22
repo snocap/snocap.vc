@@ -6,7 +6,8 @@
 //   unseal [--strict] [--force]
 //                         decrypt vault/ into .private/src; without a key it
 //                         skips, or with --strict exits 1
-//   seal [--check]        format and encrypt .private/src into vault/; --check
+//   seal [--check]        encrypt .private/src into vault/, formatting files outside
+//                         projects/ and shared/ first; --check
 //                         only fails when the two differ
 //   check [--staged]      keyless checks of vault/ (or the index)
 //   diff [<ref>]          plaintext diff of vault/ at <ref> (default HEAD) against

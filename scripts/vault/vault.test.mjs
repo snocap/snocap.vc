@@ -102,6 +102,24 @@ test("seal formats the mirror and a second seal changes nothing", () => {
   assert.equal(git(dir, "status", "--porcelain"), "");
 });
 
+test("seal keeps project and shared files byte for byte, even when prettier cannot parse them", () => {
+  const { dir, env, src } = sealedRepo();
+  const files = {
+    "projects/sample/export.html": "<link rel=stylesheet href=css/site.css><script type=module src=js/app.js></script><p>a<div>b</div></p>",
+    "projects/sample/js/app.js": "import{x}from\"../lib/x.js\";x( 1 )",
+    "projects/sample/css/site.css": "a{color:red}}",
+    "shared/s.json": "{\"a\":1,   \"b\":2}",
+  };
+  for (const [path, body] of Object.entries(files)) put(src, path, body);
+  const s = cli(dir, env, "seal");
+  assert.equal(s.status, 0, s.stderr);
+  commit(dir);
+  rmSync(src, { recursive: true, force: true });
+  assert.equal(cli(dir, env, "unseal").status, 0);
+  for (const [path, body] of Object.entries(files)) assert.equal(readFileSync(join(src, path), "utf8"), body);
+  assert.equal(cli(dir, env, "seal", "--check").status, 0);
+});
+
 test("a project folder is sealed under one opaque folder, and editing a file changes only its envelope", () => {
   const { dir, ring, src } = sealedRepo();
   const folder = `vault/projects/${projectId(ring.primary, "sample")}`;

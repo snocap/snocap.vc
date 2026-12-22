@@ -312,8 +312,11 @@ function refuseMovedVault(repo, source) {
   }
 }
 
+/** Project and shared files are imported as they are, so seal never reformats them. */
+const VERBATIM = /^(projects|shared)\//;
+
 /**
- * Formats the mirror, then encrypts it with the primary key. Only changed
+ * Formats the mirror outside projects/ and shared/, then encrypts it with the primary key. Only changed
  * entries are rewritten; entries deleted from the mirror leave the vault.
  */
 export function seal(repo, ring, { format, removed = REMOVED_PATHS } = {}) {
@@ -326,7 +329,7 @@ export function seal(repo, ring, { format, removed = REMOVED_PATHS } = {}) {
   refuseMovedVault(repo, before);
   let plain = readPlainTree(repo);
   if (format) {
-    format([...plain.keys()].map((p) => join(repo, SRC_DIR, p)));
+    format([...plain.keys()].filter((p) => !VERBATIM.test(p)).map((p) => join(repo, SRC_DIR, p)));
     plain = readPlainTree(repo);
   }
   const changed = writeVault(repo, sealTree(key, plain));
