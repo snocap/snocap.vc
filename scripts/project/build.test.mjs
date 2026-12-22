@@ -12,12 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
-import {
-  deriveKey,
-  fileId,
-  generateKey,
-  parseKey,
-} from "../vault/envelope.mjs";
+import { deriveKey, generateKey, parseKey } from "../vault/envelope.mjs";
 import { keyringFromEnv, seal, unseal } from "../vault/vault.mjs";
 import {
   BuildError,
@@ -112,7 +107,12 @@ const staticProject = (path = "/deck/demo/") => ({
     build: "static",
   }),
   "index.html": `<html><head><title>Static</title></head><body><img src="img/a.png" /><a href="more.html">more</a></body></html>\n`,
-  "more.html": `<p style="background: url(img/a.png)">more</p>\n`,
+  "more.html": `<link rel="stylesheet" href="css/site.css" /><p style="background: url(img/a.png)">more</p>\n`,
+  "css/site.css": `@font-face { src: url("../fonts/f.woff2"); } .x { background: url(../img/a.png); }\n`,
+  "fonts/f.woff2": "wOF2",
+  "media/clip.mp4": "mp4 bytes",
+  "dist/app.js": "window.prebuilt = 1;\n",
+  "docs/index.html": "<p>docs</p>\n",
   "img/a.png": "a",
   "doc.pdf": "%PDF",
 });
@@ -120,27 +120,29 @@ const staticProject = (path = "/deck/demo/") => ({
 const out = (repo, rel) => join(repo, ".private/out", rel);
 const read = (repo, rel) => readFileSync(out(repo, rel), "utf8");
 
-test("a bundle project builds its entry, copies its page files and gives images opaque names", async () => {
-  const { repo, env, derived } = fixture({
+test("a bundle project builds its entry and copies every other file verbatim under its own name", async () => {
+  const { repo, env } = fixture({
     main: bundleProject({ tracking: "demo-id" }),
   });
-  const r = await buildProject(repo, "main", { env });
-  assert.equal(r.images, 2);
-  const pic = `assets/${fileId(derived, "projects/main/assets/pic.png")}.png`;
-  const bg = `assets/${fileId(derived, "projects/main/assets/bg.jpg")}.jpg`;
-  assert.deepEqual(
-    readdirSync(out(repo, "deck-gate/deck/assets")).sort(),
-    [bg.slice(7), pic.slice(7)].sort(),
-  );
+  await buildProject(repo, "main", { env });
+  for (const rel of [
+    "assets/pic.png",
+    "assets/bg.jpg",
+    "assets/unused.png",
+    "notes.md",
+    "chrome.js",
+    "style.css",
+  ])
+    assert.equal(
+      read(repo, `deck-gate/deck/${rel}`),
+      readFileSync(join(repo, ".private/src/projects/main", rel), "utf8"),
+      rel,
+    );
   const js = read(repo, "deck-gate/deck/deck.js");
-  assert.ok(js.includes(pic) && js.includes(bg) && !js.includes("pic.png"));
-  assert.ok(read(repo, "deck-gate/deck/style.css").includes(`url("${bg}")`));
-  assert.ok(
-    read(repo, "deck-gate/deck/style.css").includes("/assets/fonts/f.woff2"),
-  );
-  assert.equal(read(repo, "deck-gate/deck/chrome.js"), "window.chrome = 1;\n");
-  assert.ok(!existsSync(out(repo, "deck-gate/deck/notes.md")));
+  assert.ok(js.includes("assets/pic.png") && js.includes("assets/bg.jpg"));
+  assert.ok(!existsSync(out(repo, "deck-gate/deck/main.jsx")));
   assert.ok(!existsSync(out(repo, "deck-gate/deck/slides")));
+  assert.ok(!existsSync(out(repo, "deck-gate/deck/project.json")));
   const html = read(repo, "deck-gate/deck/index.html");
   assert.match(
     html,
@@ -164,33 +166,29 @@ test("a project without a tracking id gets no tracker, key or deck id", async ()
   assert.ok(!existsSync(out(repo, "deck-gate/deck/deck-tracker.js")));
 });
 
-test("a throwaway static project is copied as is, images renamed, and routed by its Worker's table", async () => {
-  const { repo, env, derived } = fixture({
+test("a throwaway static project is copied verbatim and routed by its Worker's table", async () => {
+  const { repo, env, src } = fixture({
     main: bundleProject(),
     demo: staticProject(),
   });
   const r = await buildAll(repo, { env });
-  assert.deepEqual(r, { projects: 2, images: 3 });
-  const a = `img/${fileId(derived, "projects/demo/img/a.png")}`;
-  assert.ok(
-    read(repo, "deck-gate/deck/demo/index.html").includes(
-      `src="assets/${a.slice(4)}.png"`,
-    ),
+  assert.equal(r.projects, 2);
+  const files = Object.keys(staticProject()).filter(
+    (f) => f !== "project.json",
   );
-  assert.ok(
-    read(repo, "deck-gate/deck/demo/more.html").includes(
-      `url(assets/${a.slice(4)}.png)`,
-    ),
-  );
-  assert.equal(read(repo, "deck-gate/deck/demo/doc.pdf"), "%PDF");
+  for (const rel of files)
+    assert.deepEqual(
+      readFileSync(out(repo, `deck-gate/deck/demo/${rel}`)),
+      readFileSync(join(src, "projects/demo", rel)),
+      rel,
+    );
   assert.ok(!existsSync(out(repo, "deck-gate/deck/demo/project.json")));
-  assert.ok(!existsSync(out(repo, "deck-gate/deck/demo/img")));
   const table = JSON.parse(
     readFileSync(join(repo, ROUTES_DIR, "deck-gate.json"), "utf8"),
   );
   assert.deepEqual(table, [
-    { output: "deck", pdf: "/deck.pdf" },
-    { output: "deck/demo" },
+    { output: "deck", build: "bundle", pdf: "/deck.pdf" },
+    { output: "deck/demo", build: "static" },
   ]);
   assert.ok(resolvePath(repo, "/deck/demo/"));
   assert.ok(resolvePath(repo, "/deck/"));
@@ -205,6 +203,29 @@ test("rebuilding an outer project keeps a project nested in its output", async (
   const before = read(repo, "deck-gate/deck/demo/index.html");
   await buildProject(repo, "main", { env });
   assert.equal(read(repo, "deck-gate/deck/demo/index.html"), before);
+});
+
+test("a project that ships the file at its PDF path is marked so nothing generates it", async () => {
+  const shipped = staticProject("/deck/demo/");
+  shipped["project.json"] = JSON.stringify({
+    path: "/deck/demo/",
+    worker: "deck-gate",
+    build: "static",
+    pdf: "/deck/demo.pdf",
+  });
+  shipped["demo.pdf"] = "%PDF shipped";
+  const { repo, env } = fixture({ main: bundleProject(), demo: shipped });
+  await buildAll(repo, { env });
+  assert.deepEqual(routeTables(repo)["deck-gate"], [
+    { output: "deck", build: "bundle", pdf: "/deck.pdf" },
+    {
+      output: "deck/demo",
+      build: "static",
+      pdf: "/deck/demo.pdf",
+      ownPdf: true,
+    },
+  ]);
+  assert.equal(read(repo, "deck-gate/deck/demo/demo.pdf"), "%PDF shipped");
 });
 
 test("two projects claiming one path fail the build", () => {

@@ -16,9 +16,9 @@ mkdirSync(join(repo, ".private/out/routes"), { recursive: true });
 writeFileSync(
   join(repo, ".private/out/routes/w.json"),
   JSON.stringify([
-    { output: "a", pdf: "/a.pdf" },
-    { output: "a/b", pdf: "/a/b/b.pdf" },
-    { output: "c" },
+    { output: "a", build: "bundle", pdf: "/a.pdf" },
+    { output: "a/b", build: "static", pdf: "/a/b/b.pdf", ownPdf: true },
+    { output: "c", build: "static" },
   ]),
 );
 
@@ -27,12 +27,14 @@ test("each project gets its own dir, PDF target and the projects nested in it", 
   assert.deepEqual(a, {
     dir: join(out, "a"),
     url: "/a/",
+    build: "bundle",
     pdf: join(out, "a/a.pdf"),
-    pdfAlias: join(out, "a.pdf"),
+    ownPdf: false,
     nested: [join(out, "a/b")],
   });
   assert.equal(b.pdf, join(out, "a/b/b.pdf"));
-  assert.equal(b.pdfAlias, undefined);
+  assert.equal(b.ownPdf, true);
+  assert.equal(b.build, "static");
   assert.deepEqual(b.nested, []);
   assert.equal(c.pdf, undefined);
 });

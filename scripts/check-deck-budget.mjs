@@ -7,7 +7,11 @@
  * pipeline, and nothing about a deck edit would make a regression obvious, so
  * the budgets are asserted here instead of being remembered.
  *
- * Four budgets, measured per built project (scripts/project/outputs.mjs) in
+ * A static project ships as it was made, so it gets one budget only: the total
+ * size of its own files (DECK_STATIC_MAX_BYTES). Every project, either kind,
+ * fails when a file its route serves (index.html, the PDF) does not exist.
+ *
+ * Four budgets, measured per built bundle project (scripts/project/outputs.mjs) in
  * .private/out/deck-gate/ after `npm run pdf`, each without the projects
  * nested inside it:
  *
@@ -45,6 +49,15 @@ const budgets = {
   asset: Number(process.env.DECK_ASSET_MAX_BYTES || 1.5 * MB),
   pageLoad: Number(process.env.DECK_PAGE_LOAD_MAX_BYTES || 8 * MB),
   images: Number(process.env.DECK_IMAGES_MAX_BYTES || 32 * MB),
+  static: Number(process.env.DECK_STATIC_MAX_BYTES || 64 * MB),
+};
+
+const exists = (p) => {
+  try {
+    return statSync(p).isFile();
+  } catch {
+    return false;
+  }
 };
 
 const IMAGE_RE = /\.(png|jpe?g|webp|gif)$/i;
@@ -81,31 +94,31 @@ if (projects.length === 0) failures.push("✗ no built project to check");
 for (const [i, project] of projects.entries()) {
   const label = `project ${i + 1}`;
   const DECK = project.dir;
-  // 1. The PDF. Both copies generate-pdf.mjs writes have to be the compressed one.
+  // 0. Every file the route serves exists.
+  if (!exists(join(DECK, "index.html")))
+    failures.push(`✗ ${label} has no index.html at ${relative(DIST, DECK)}/`);
+
+  // 1. The PDF, the one file the gate serves for the manifest's PDF path.
   if (project.pdf) {
-    const pdfPaths = [project.pdf, project.pdfAlias ?? project.pdf];
-    const pdfSizes = pdfPaths.map((p) => {
-      try {
-        return statSync(p).size;
-      } catch {
-        return null;
-      }
-    });
-    if (pdfSizes.some((s) => s === null)) {
+    if (!exists(project.pdf)) {
       failures.push(
-        `✗ ${label} PDF missing at ${pdfPaths
-          .filter((_, i) => pdfSizes[i] === null)
-          .map((p) => relative(DIST, p))
-          .join(", ")} — did generate-pdf.mjs skip (no Chrome)?`,
+        `✗ ${label} PDF missing at ${relative(DIST, project.pdf)}` +
+          (project.ownPdf ? "" : " — did generate-pdf.mjs skip (no Chrome)?"),
       );
     } else {
-      if (pdfSizes[0] !== pdfSizes[1]) {
-        failures.push(
-          `✗ ${label}'s two PDF copies (${pdfSizes[0]}B, ${pdfSizes[1]}B) differ — one copy missed the compression step`,
-        );
-      }
-      check(`${label} PDF`, Math.max(...pdfSizes), budgets.pdf);
+      check(`${label} PDF`, statSync(project.pdf).size, budgets.pdf);
     }
+  }
+
+  if (project.build !== "bundle") {
+    const own = walkOwn(DECK, /./, project.nested);
+    check(
+      `${label} total`,
+      own.reduce((a, f) => a + statSync(f).size, 0),
+      budgets.static,
+      ` (${own.length} files)`,
+    );
+    continue;
   }
 
   // 2/4. Per-asset and total image weight.
