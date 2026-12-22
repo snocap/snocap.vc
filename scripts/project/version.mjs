@@ -24,6 +24,7 @@ export function versionInputs() {
     "scripts/check-deck-budget.mjs",
     ".github/workflows/deploy-worker.yml",
     ".github/workflows/unseal",
+    ".github/workflows/project-build",
     ".github/workflows/wrangler-deploy",
     "public/assets/fonts",
     "package-lock.json",

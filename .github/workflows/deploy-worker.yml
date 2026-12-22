@@ -10,6 +10,7 @@ on:
       - "scripts/check-deck-budget.mjs"
       - ".github/workflows/deploy-worker.yml"
       - ".github/workflows/unseal/**"
+      - ".github/workflows/project-build/**"
       - ".github/workflows/wrangler-deploy/**"
       - "scripts/vault/**"
       - "vault/projects/**"
@@ -41,32 +42,11 @@ jobs:
           site-content-key: ${{ secrets.SITE_CONTENT_KEY }}
           site-content-key-next: ${{ secrets.SITE_CONTENT_KEY_NEXT }}
 
-      - name: Verify deck assets
-        run: bash scripts/ci/quiet.sh verify-deck npm run verify-deck
-
-      - name: Build projects
-        env:
-          SITE_CONTENT_KEY: ${{ secrets.SITE_CONTENT_KEY }}
-          SITE_CONTENT_KEY_NEXT: ${{ secrets.SITE_CONTENT_KEY_NEXT }}
-        run: bash scripts/ci/quiet.sh project-build npm run project -- build --worker deck-gate
-
-      - name: Optimize deck images
-        run: bash scripts/ci/quiet.sh optimize-deck npm run optimize-deck
-
-      # compress-pdf.mjs needs ghostscript, or the budget check below fails.
-      - name: Install ghostscript
-        run: |
-          if ! command -v gs >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends ghostscript
-          fi
-          gs --version
-
-      - name: Generate deck PDF
-        run: bash scripts/ci/quiet.sh deck-pdf npm run pdf
-
-      - name: Check deck size budgets
-        run: bash scripts/ci/quiet.sh check-deck npm run check:deck
+      - uses: ./.github/workflows/project-build
+        with:
+          worker: deck-gate
+          site-content-key: ${{ secrets.SITE_CONTENT_KEY }}
+          site-content-key-next: ${{ secrets.SITE_CONTENT_KEY_NEXT }}
 
       # The version of the project served at /deck/ (scripts/project/version.mjs).
       # The route table carries every project's version and the gate echoes it

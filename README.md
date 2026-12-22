@@ -99,7 +99,8 @@ Editing loop:
 5. Commit `vault/`. Review with `npm run vault -- diff`: GitHub shows only
    ciphertext. `.private` is never committed.
 
-The deck pipeline, as CI runs it:
+The deck pipeline, as CI runs it (`.github/workflows/project-build`, run by the
+deploy and by the checks on every pull request):
 
 ```
 npm run verify-deck                          # source images decode cleanly

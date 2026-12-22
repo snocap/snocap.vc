@@ -39,6 +39,7 @@ const FILES = {
   "scripts/check-deck-budget.mjs": "k",
   ".github/workflows/deploy-worker.yml": "w",
   ".github/workflows/unseal/action.yml": "u",
+  ".github/workflows/project-build/action.yml": "p",
   ".github/workflows/wrangler-deploy/action.yml": "d",
   ".github/workflows/lint-and-build.yml": "l",
   "README.md": "r",
@@ -77,6 +78,7 @@ const inputs = [
   "scripts/check-deck-budget.mjs",
   ".github/workflows/deploy-worker.yml",
   ".github/workflows/unseal/action.yml",
+  ".github/workflows/project-build/action.yml",
   ".github/workflows/wrangler-deploy/action.yml",
 ];
 for (const path of inputs) {

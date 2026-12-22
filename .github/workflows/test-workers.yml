@@ -35,7 +35,9 @@ jobs:
 
   gates:
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
-    runs-on: ubuntu-latest
+    # Pinned like the deploy: the deck size budget is calibrated against
+    # noble's ghostscript.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/workflows/unseal
@@ -43,11 +45,11 @@ jobs:
           site-content-key: ${{ secrets.SITE_CONTENT_KEY }}
           site-content-key-next: ${{ secrets.SITE_CONTENT_KEY_NEXT }}
 
-      - name: Build projects
-        env:
-          SITE_CONTENT_KEY: ${{ secrets.SITE_CONTENT_KEY }}
-          SITE_CONTENT_KEY_NEXT: ${{ secrets.SITE_CONTENT_KEY_NEXT }}
-        run: bash scripts/ci/quiet.sh project-build npm run project -- build
+      # The deploy's own build, optimize, PDF and budget steps.
+      - uses: ./.github/workflows/project-build
+        with:
+          site-content-key: ${{ secrets.SITE_CONTENT_KEY }}
+          site-content-key-next: ${{ secrets.SITE_CONTENT_KEY_NEXT }}
 
       # Bundles each gate locally; nothing is uploaded and no artifact is kept.
       - name: Wrangler checks
