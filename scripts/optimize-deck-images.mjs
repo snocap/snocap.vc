@@ -1,7 +1,7 @@
 /**
- * Optimize deck images in .private/out/deck-gate/ after `npm run deck -- build`, before PDF generation.
+ * Optimize deck images in .private/out/deck-gate/ after `npm run project -- build`, before PDF generation.
  *
- * Runs on .private/out/deck-gate/deck/ only — .private/src/decks/ (the unsealed vault) is the source and holds
+ * Runs on .private/out/deck-gate/deck/ only — .private/src/projects/ (the unsealed vault) is the source and holds
  * the pristine full-res assets, so every optimization here is repeatable and
  * never degrades the source. Nothing in .private/src is touched.
  *
@@ -41,7 +41,9 @@ import {
 } from "node:fs";
 import { join, extname, relative, basename } from "node:path";
 import { fileURLToPath } from "node:url";
-import { OUT_DIR } from "./deck/build.mjs";
+import { OUT_ROOT } from "./project/build.mjs";
+
+const OUT_DIR = `${OUT_ROOT}/deck-gate`;
 
 const DECK_DIR = fileURLToPath(new URL(`../${OUT_DIR}/deck`, import.meta.url));
 

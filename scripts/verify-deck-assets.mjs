@@ -1,7 +1,7 @@
 /**
  * Verify deck image assets are intact before a build.
  *
- * Written for the retired Claude Design pull path (.private/src/decks/ has been edited
+ * Written for the retired Claude Design pull path (.private/src/projects/ has been edited
  * in place since 2026-11-10): DesignSync's get_file capped every file at
  * 256 KiB (exactly 262144 bytes) and truncated larger ones SILENTLY — no error,
  * just a short file — and the assets it left behind are still the ones in the
@@ -15,7 +15,7 @@
  *   (b) sharp cannot fully decode it (.stats() forces a full-pixel decode).
  *
  * Usage:
- *   node scripts/verify-deck-assets.mjs [dir]     # default: .private/src/decks
+ *   node scripts/verify-deck-assets.mjs [dir]     # default: .private/src/projects
  *
  * Exits non-zero if any asset is flagged, so CI can gate on it.
  */
@@ -27,7 +27,7 @@ import { join, relative } from "node:path";
 // almost certainly a truncation, not a coincidence.
 export const TRUNCATION_BOUNDARY = 256 * 1024; // 262144
 // WebP is here for built decks (scripts/optimize-deck-images.mjs emits it); the source
-// assets under .private/src/decks are only ever PNG or JPEG.
+// assets under .private/src/projects are only ever PNG or JPEG.
 const IMAGE_RE = /\.(png|jpe?g|webp)$/i;
 
 export function walk(dir) {
@@ -85,7 +85,7 @@ export async function verifyDir(dir) {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const dir =
     process.argv[2] ||
-    new URL("../.private/src/decks", import.meta.url).pathname;
+    new URL("../.private/src/projects", import.meta.url).pathname;
   const { checked, flagged } = await verifyDir(dir);
 
   if (flagged.length === 0) {
@@ -101,9 +101,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   }
   console.error(
     "\nThese assets are corrupt or truncated. Re-derive the asset from the full-res\n" +
-      "original in .private/src/decks if there is one (sharp, matching the widths of its\n" +
+      "original in .private/src/projects if there is one (sharp, matching the widths of its\n" +
       "-opt siblings); otherwise ask a human to supply the file directly and commit\n" +
-      "it to .private/src/decks, which is the deck's source of truth.",
+      "it to .private/src/projects, which is the deck's source of truth.",
   );
   process.exit(1);
 }

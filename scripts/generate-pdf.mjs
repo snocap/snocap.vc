@@ -1,6 +1,6 @@
 /**
  * Build-time PDF generation for the fundraising deck.
- * Serves the built deck (`npm run deck -- build fund`), opens it in headless Chrome,
+ * Serves the built deck (`npm run project -- build`), opens it in headless Chrome,
  * and uses the deck-stage's @media print styles to produce a clean PDF.
  *
  * Requires Chrome/Chromium system libraries. A Chrome launch failure is a
@@ -9,8 +9,10 @@
  */
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { OUT_DIR } from "./deck/build.mjs";
-import { serve } from "./deck/serve.mjs";
+import { OUT_ROOT } from "./project/build.mjs";
+import { serve } from "./project/serve.mjs";
+
+const OUT_DIR = `${OUT_ROOT}/deck-gate`;
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
 const DIST = join(REPO, OUT_DIR);
@@ -22,7 +24,7 @@ const PDF_OUT_ALT = join(DIST, "deck.pdf");
 let browser;
 let server;
 try {
-  // Same layout as `npm run deck -- serve`: the built deck at /, fonts from
+  // Same layout as `npm run project -- serve`: the built deck at /, fonts from
   // public/assets at /assets.
   server = await serve(REPO, { port: PORT });
   console.log(`serving ${OUT_DIR} on :${PORT}`);

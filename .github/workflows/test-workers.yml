@@ -43,11 +43,11 @@ jobs:
           site-content-key: ${{ secrets.SITE_CONTENT_KEY }}
           site-content-key-next: ${{ secrets.SITE_CONTENT_KEY_NEXT }}
 
-      - name: Build deck
+      - name: Build projects
         env:
           SITE_CONTENT_KEY: ${{ secrets.SITE_CONTENT_KEY }}
           SITE_CONTENT_KEY_NEXT: ${{ secrets.SITE_CONTENT_KEY_NEXT }}
-        run: bash scripts/ci/quiet.sh deck-build npm run deck -- build fund
+        run: bash scripts/ci/quiet.sh project-build npm run project -- build
 
       # Bundles each gate locally; nothing is uploaded and no artifact is kept.
       - name: Wrangler checks

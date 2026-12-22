@@ -3,8 +3,7 @@ on:
   push:
     branches: [main]
     paths:
-      - "decks/**"
-      - "scripts/deck/**"
+      - "scripts/project/**"
       - "scripts/generate-pdf.mjs"
       - "scripts/compress-pdf.mjs"
       - "scripts/optimize-deck-images.mjs"
@@ -13,7 +12,7 @@ on:
       - ".github/workflows/unseal/**"
       - ".github/workflows/wrangler-deploy/**"
       - "scripts/vault/**"
-      - "vault/decks/**"
+      - "vault/projects/**"
       - "vault/site/**"
       - "vault/ops/**"
       - "public/assets/fonts/**"
@@ -44,11 +43,11 @@ jobs:
       - name: Verify deck assets
         run: bash scripts/ci/quiet.sh verify-deck npm run verify-deck
 
-      - name: Build deck
+      - name: Build projects
         env:
           SITE_CONTENT_KEY: ${{ secrets.SITE_CONTENT_KEY }}
           SITE_CONTENT_KEY_NEXT: ${{ secrets.SITE_CONTENT_KEY_NEXT }}
-        run: bash scripts/ci/quiet.sh deck-build npm run deck -- build fund
+        run: bash scripts/ci/quiet.sh project-build npm run project -- build --worker deck-gate
 
       - name: Optimize deck images
         run: bash scripts/ci/quiet.sh optimize-deck npm run optimize-deck
@@ -68,11 +67,11 @@ jobs:
       - name: Check deck size budgets
         run: bash scripts/ci/quiet.sh check-deck npm run check:deck
 
-      # A hash of the deck's tracked inputs (scripts/deck/version.mjs), echoed
-      # back as X-Deck-Version.
+      # A hash of the projects' tracked inputs (scripts/project/version.mjs),
+      # echoed back as X-Deck-Version.
       - name: Deck version
         id: version
-        run: echo "value=$(npm run --silent deck -- version fund)" >> "$GITHUB_OUTPUT"
+        run: echo "value=$(npm run --silent project -- version)" >> "$GITHUB_OUTPUT"
 
       # Refuse to deploy a Worker with no deck behind it or no version to echo.
       - name: Check deploy inputs

@@ -21,7 +21,7 @@
  *
  * Anything past DECK_BUDGET_WARN_PCT of its budget (default 90%) prints a
  * warning without failing. The PDF first breached its budget by 20KB, with no
- * signal on the run before — the deck is edited in place under .private/src/decks/ and
+ * signal on the run before — the deck is edited in place under .private/src/projects/ and
  * its weight drifts with every new asset, so the useful time to hear about that
  * is the cycle before it turns the build red.
  *
@@ -30,8 +30,10 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { OUT_DIR } from "./deck/build.mjs";
-import { resolvePath } from "./deck/serve.mjs";
+import { OUT_ROOT } from "./project/build.mjs";
+
+const OUT_DIR = `${OUT_ROOT}/deck-gate`;
+import { resolvePath } from "./project/serve.mjs";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
 const DIST = join(REPO, OUT_DIR);
@@ -147,7 +149,7 @@ for (const rel of referenced) {
 }
 
 // Every url() in the deck's CSS must resolve, fonts included. Site-absolute
-// targets resolve the way `npm run deck -- serve` serves them, relative ones against the stylesheet's own
+// targets resolve the way `npm run project -- serve` serves them, relative ones against the stylesheet's own
 // directory — the same way a browser resolves them.
 
 for (const css of textFiles.filter((f) => f.endsWith(".css"))) {

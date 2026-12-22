@@ -1,0 +1,337 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { after, test } from "node:test";
+import {
+  deriveKey,
+  fileId,
+  generateKey,
+  parseKey,
+} from "../vault/envelope.mjs";
+import { keyringFromEnv, seal, unseal } from "../vault/vault.mjs";
+import {
+  BuildError,
+  buildAll,
+  buildProject,
+  readManifest,
+  ROUTES_DIR,
+  routeTables,
+} from "./build.mjs";
+import { errorLine } from "./cli.mjs";
+import { pagesGuard } from "./guard.mjs";
+import { resolvePath } from "./serve.mjs";
+
+const dirs = [];
+after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
+
+function put(root, path, content) {
+  mkdirSync(dirname(join(root, path)), { recursive: true });
+  writeFileSync(join(root, path), content);
+}
+
+const GATE_TOML = `name = "deck-gate"
+routes = [
+  { pattern = "example.com/deck*", zone_name = "example.com" }
+]
+[assets]
+directory = "../../../out/deck-gate"
+binding = "ASSETS"
+`;
+const OPEN_TOML = `name = "open"
+routes = [
+  { pattern = "example.com/open*", zone_name = "example.com" }
+]
+[assets]
+directory = "../../../out/open"
+`;
+
+const BUNDLE_PAGE = `<!doctype html>
+<html lang="en">
+  <head>
+    <title>Demo</title>
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="https://fonts.example.com/css" />
+    <script src="chrome.js"></script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="main.jsx"></script>
+  </body>
+</html>
+`;
+
+/** A repo with a deck-gate Worker, an open Worker and the given projects in .private/src. */
+function fixture(projects) {
+  const repo = mkdtempSync(join(tmpdir(), "project-test-"));
+  dirs.push(repo);
+  const env = { SITE_CONTENT_KEY: generateKey() };
+  const src = join(repo, ".private/src");
+  put(src, "workers/deck-gate/wrangler.toml", GATE_TOML);
+  put(src, "workers/link/wrangler.toml", OPEN_TOML.replace(/open/g, "link"));
+  put(src, "site/posthog.json", '{ "key": "phc_test" }\n');
+  for (const [name, files] of Object.entries(projects)) {
+    for (const [path, content] of Object.entries(files))
+      put(src, `projects/${name}/${path}`, content);
+  }
+  return { repo, env, src, derived: deriveKey(parseKey(env.SITE_CONTENT_KEY)) };
+}
+
+const bundleProject = (manifest = {}) => ({
+  "project.json": JSON.stringify({
+    path: "/deck/",
+    worker: "deck-gate",
+    build: "bundle",
+    pdf: "/deck.pdf",
+    ...manifest,
+  }),
+  "index.html": BUNDLE_PAGE,
+  "main.jsx": `import { Slide } from "./slides/one.jsx";\nimport { createRoot } from "react-dom/client";\ncreateRoot(document.getElementById("root")).render(<Slide />);\n`,
+  "slides/one.jsx": `export const Slide = () => <section style={{ background: "url(assets/bg.jpg)" }}><img src="assets/pic.png" alt="" /></section>;\n`,
+  "style.css": `.x { background: url("./assets/bg.jpg"); } @font-face { src: url("/assets/fonts/f.woff2"); }\n`,
+  "chrome.js": "window.chrome = 1;\n",
+  "assets/pic.png": "png bytes",
+  "assets/bg.jpg": "jpg bytes",
+  "assets/unused.png": "never referenced",
+  "notes.md": "not copied by a bundle",
+});
+
+const staticProject = (path = "/deck/demo/") => ({
+  "project.json": JSON.stringify({
+    path,
+    worker: "deck-gate",
+    build: "static",
+  }),
+  "index.html": `<html><head><title>Static</title></head><body><img src="img/a.png" /><a href="more.html">more</a></body></html>\n`,
+  "more.html": `<p style="background: url(img/a.png)">more</p>\n`,
+  "img/a.png": "a",
+  "doc.pdf": "%PDF",
+});
+
+const out = (repo, rel) => join(repo, ".private/out", rel);
+const read = (repo, rel) => readFileSync(out(repo, rel), "utf8");
+
+test("a bundle project builds its entry, copies its page files and gives images opaque names", async () => {
+  const { repo, env, derived } = fixture({
+    main: bundleProject({ tracking: "demo-id" }),
+  });
+  const r = await buildProject(repo, "main", { env });
+  assert.equal(r.images, 2);
+  const pic = `assets/${fileId(derived, "projects/main/assets/pic.png")}.png`;
+  const bg = `assets/${fileId(derived, "projects/main/assets/bg.jpg")}.jpg`;
+  assert.deepEqual(
+    readdirSync(out(repo, "deck-gate/deck/assets")).sort(),
+    [bg.slice(7), pic.slice(7)].sort(),
+  );
+  const js = read(repo, "deck-gate/deck/deck.js");
+  assert.ok(js.includes(pic) && js.includes(bg) && !js.includes("pic.png"));
+  assert.ok(read(repo, "deck-gate/deck/style.css").includes(`url("${bg}")`));
+  assert.ok(
+    read(repo, "deck-gate/deck/style.css").includes("/assets/fonts/f.woff2"),
+  );
+  assert.equal(read(repo, "deck-gate/deck/chrome.js"), "window.chrome = 1;\n");
+  assert.ok(!existsSync(out(repo, "deck-gate/deck/notes.md")));
+  assert.ok(!existsSync(out(repo, "deck-gate/deck/slides")));
+  const html = read(repo, "deck-gate/deck/index.html");
+  assert.match(
+    html,
+    /<html lang="en" data-pdf="\/deck\.pdf" data-deck-id="demo-id">/,
+  );
+  assert.ok(
+    html.indexOf('src="deck-tracker.js"') < html.indexOf('src="deck.js"'),
+  );
+  assert.ok(html.indexOf('id="root"') < html.indexOf('src="deck-tracker.js"'));
+  assert.ok(html.includes('window.__POSTHOG_KEY = "phc_test"'));
+  assert.ok(!html.includes("main.jsx"));
+  assert.ok(existsSync(out(repo, "deck-gate/deck/deck-tracker.js")));
+});
+
+test("a project without a tracking id gets no tracker, key or deck id", async () => {
+  const { repo, env } = fixture({ main: bundleProject() });
+  await buildProject(repo, "main", { env });
+  const html = read(repo, "deck-gate/deck/index.html");
+  for (const s of ["deck-tracker", "__POSTHOG_KEY", "data-deck-id"])
+    assert.ok(!html.includes(s), s);
+  assert.ok(!existsSync(out(repo, "deck-gate/deck/deck-tracker.js")));
+});
+
+test("a throwaway static project is copied as is, images renamed, and routed by its Worker's table", async () => {
+  const { repo, env, derived } = fixture({
+    main: bundleProject(),
+    demo: staticProject(),
+  });
+  const r = await buildAll(repo, { env });
+  assert.deepEqual(r, { projects: 2, images: 3 });
+  const a = `img/${fileId(derived, "projects/demo/img/a.png")}`;
+  assert.ok(
+    read(repo, "deck-gate/deck/demo/index.html").includes(
+      `src="assets/${a.slice(4)}.png"`,
+    ),
+  );
+  assert.ok(
+    read(repo, "deck-gate/deck/demo/more.html").includes(
+      `url(assets/${a.slice(4)}.png)`,
+    ),
+  );
+  assert.equal(read(repo, "deck-gate/deck/demo/doc.pdf"), "%PDF");
+  assert.ok(!existsSync(out(repo, "deck-gate/deck/demo/project.json")));
+  assert.ok(!existsSync(out(repo, "deck-gate/deck/demo/img")));
+  const table = JSON.parse(
+    readFileSync(join(repo, ROUTES_DIR, "deck-gate.json"), "utf8"),
+  );
+  assert.deepEqual(table, [
+    { output: "deck", pdf: "/deck.pdf" },
+    { output: "deck/demo" },
+  ]);
+  assert.ok(resolvePath(repo, "/deck/demo/"));
+  assert.ok(resolvePath(repo, "/deck/"));
+});
+
+test("rebuilding an outer project keeps a project nested in its output", async () => {
+  const { repo, env } = fixture({
+    main: bundleProject(),
+    demo: staticProject(),
+  });
+  await buildAll(repo, { env });
+  const before = read(repo, "deck-gate/deck/demo/index.html");
+  await buildProject(repo, "main", { env });
+  assert.equal(read(repo, "deck-gate/deck/demo/index.html"), before);
+});
+
+test("two projects claiming one path fail the build", () => {
+  const { repo } = fixture({
+    a: staticProject("/deck/x/"),
+    b: staticProject("/deck/x/"),
+  });
+  assert.throws(() => routeTables(repo), /two projects claim one path/);
+});
+
+test("a manifest is refused when its Worker cannot serve it as asked", () => {
+  const cases = [
+    [
+      { path: "/deck/", worker: "deck-gate", build: "copy" },
+      /needs path, worker and build/,
+    ],
+    [
+      { path: "/deck/", worker: "deck-gate", build: "static", extra: 1 },
+      /needs path, worker and build/,
+    ],
+    [
+      { path: "/deck", worker: "deck-gate", build: "static" },
+      /needs path, worker and build/,
+    ],
+    [
+      { path: "/deck/", worker: "missing", build: "static" },
+      /Worker that does not exist/,
+    ],
+    [
+      { path: "/other/", worker: "deck-gate", build: "static" },
+      /not routed to its Worker/,
+    ],
+    [
+      {
+        path: "/deck/",
+        worker: "deck-gate",
+        build: "static",
+        pdf: "/other.pdf",
+      },
+      /not routed to its Worker/,
+    ],
+    [
+      { path: "/link/x/", worker: "link", build: "static" },
+      /must say "public": true/,
+    ],
+  ];
+  for (const [manifest, error] of cases) {
+    const { repo } = fixture({
+      p: { "project.json": JSON.stringify(manifest), "index.html": "" },
+    });
+    assert.throws(
+      () => readManifest(repo, "p"),
+      error,
+      JSON.stringify(manifest),
+    );
+  }
+  const { repo } = fixture({
+    p: {
+      "project.json": JSON.stringify({
+        path: "/link/x/",
+        worker: "link",
+        build: "static",
+        public: true,
+      }),
+    },
+  });
+  assert.equal(readManifest(repo, "p").worker, "link");
+});
+
+test("a Worker that does not serve .private/out/<worker> fronts no project", () => {
+  const { repo, src } = fixture({
+    p: {
+      "project.json": JSON.stringify({
+        path: "/deck/",
+        worker: "deck-gate",
+        build: "static",
+      }),
+    },
+  });
+  put(
+    src,
+    "workers/deck-gate/wrangler.toml",
+    GATE_TOML.replace("../../../out/deck-gate", "../dist"),
+  );
+  assert.throws(() => readManifest(repo, "p"), /serves no project files/);
+});
+
+test("a bundle page needs exactly one module entry", async () => {
+  const p = bundleProject();
+  p["index.html"] = BUNDLE_PAGE.replace(
+    '<script type="module" src="main.jsx"></script>',
+    "",
+  );
+  const { repo, env } = fixture({ main: p });
+  await assert.rejects(buildProject(repo, "main", { env }), BuildError);
+});
+
+test("build errors name no project, path or content", async () => {
+  const p = bundleProject();
+  p["slides/one.jsx"] = "export const Slide = () => <section>secret words";
+  const { repo, env } = fixture({ main: p });
+  await assert.rejects(buildProject(repo, "main", { env }), (e) => {
+    assert.ok(e instanceof BuildError);
+    assert.ok(!/main|one\.jsx|secret/.test(e.message), e.message);
+    return true;
+  });
+  const err = Object.assign(
+    new Error("ENOENT: /x/.private/src/projects/main/index.html"),
+    { code: "ENOENT" },
+  );
+  assert.equal(errorLine(err), "project: unexpected error (ENOENT)");
+});
+
+test("the Pages guard finds a project path in a Pages build from the sealed manifests alone", () => {
+  const { repo, env } = fixture({ demo: staticProject("/deck/demo/") });
+  execFileSync("git", ["init", "-q"], { cwd: repo });
+  const ring = keyringFromEnv(env);
+  // Seal the fixture: unseal an empty vault, then put the sources back and seal.
+  const saved = join(repo, "saved");
+  execFileSync("cp", ["-a", join(repo, ".private/src"), saved]);
+  unseal(repo, ring);
+  execFileSync("cp", ["-a", `${saved}/.`, join(repo, ".private/src")]);
+  seal(repo, ring);
+  rmSync(join(repo, ".private"), { recursive: true });
+  const dist = join(repo, "dist");
+  mkdirSync(dist);
+  assert.deepEqual(pagesGuard(repo, dist, { env }), { checked: 1, found: 0 });
+  put(dist, "deck/demo/index.html", "x");
+  assert.deepEqual(pagesGuard(repo, dist, { env }), { checked: 1, found: 1 });
+});

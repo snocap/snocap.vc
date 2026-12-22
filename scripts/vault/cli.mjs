@@ -108,7 +108,7 @@ const commands = {
   },
   rekey() {
     const r = rekey(repoRoot(), keyringFromEnv());
-    console.log(`vault: re-encrypted ${r.files} file(s) with key ${r.kid}; ${r.images} images.json file(s) rewritten`);
+    console.log(`vault: re-encrypted ${r.files} file(s) with key ${r.kid}`);
     console.log("vault: SITE_CONTENT_KEY_NEXT is now the key; replace SITE_CONTENT_KEY everywhere it is stored");
   },
   clean() {

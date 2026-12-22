@@ -69,7 +69,9 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { OUT_DIR } from "./deck/build.mjs";
+import { OUT_ROOT } from "./project/build.mjs";
+
+const OUT_DIR = `${OUT_ROOT}/deck-gate`;
 
 const DIST = fileURLToPath(new URL(`../${OUT_DIR}`, import.meta.url));
 const PDF = join(DIST, "deck", "deck.pdf");
