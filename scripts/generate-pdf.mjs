@@ -2,8 +2,7 @@
  * Build-time PDF generation for every built project whose manifest names a PDF.
  * Serves the built output (`npm run project -- build`), opens each such project
  * in headless Chrome, and uses the deck-stage's @media print styles to produce a
- * clean PDF at its route-table path (and the manifest's PDF path when that is a
- * second file).
+ * clean PDF at its route-table path, the one file the gate serves for it.
  *
  * Requires Chrome/Chromium system libraries. A Chrome launch failure is a
  * hard error: a build that silently ships without the PDF is worse than one
