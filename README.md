@@ -78,7 +78,8 @@ static assets are `.private/out/<worker>`); `pdf`, `tracking` and `public` are
 optional. `static` copies the folder as is, minus `project.json`; `bundle`
 makes the same copy minus its JSX sources, plus the bundle of the one
 `<script type="module" src>` its `index.html` loads. Files keep their own
-names. A project may use its own relative files, the site's `/assets/...`, npm
+names. In a bundle, scripts refer to images by path string, not by `import`,
+and stylesheets are linked from `index.html`, not imported. A project may use its own relative files, the site's `/assets/...`, npm
 packages and other URLs, and files of the shared private folder
 `.private/src/shared/` by relative path (`../../shared/<file>` from the
 project's top; scripts refer from the top or their own file, HTML and CSS

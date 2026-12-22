@@ -587,6 +587,13 @@ export async function buildProject(repo, name) {
 /** Builds every project, or every project fronted by `worker`, and the route tables. */
 export async function buildAll(repo, { worker, versions } = {}) {
   writeRoutes(repo, versions);
+  const root = join(repo, OUT_ROOT);
+  for (const dir of readdirSync(root))
+    if (
+      join(root, dir) !== join(repo, ROUTES_DIR) &&
+      (!worker || dir === worker)
+    )
+      rmSync(join(root, dir), { recursive: true, force: true });
   let projects = 0;
   let files = 0;
   for (const name of listProjects(repo)) {

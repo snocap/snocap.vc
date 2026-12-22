@@ -219,6 +219,18 @@ test("rebuilding an outer project keeps a project nested in its output", async (
   assert.equal(read(repo, "deck-gate/deck/demo/index.html"), before);
 });
 
+test("building again leaves nothing of a project whose folder was removed", async () => {
+  const { repo, env, src } = fixture({
+    main: bundleProject(),
+    gone: staticProject("/deck-two/"),
+  });
+  await buildAll(repo, { env });
+  assert.ok(existsSync(out(repo, "deck-gate/deck-two/index.html")));
+  rmSync(join(src, "projects/gone"), { recursive: true });
+  await buildAll(repo, { env });
+  assert.deepEqual(readdirSync(out(repo, "deck-gate")), ["deck"]);
+});
+
 /** A static and a bundle project that use files of the shared private folder. */
 function sharedFixture() {
   const demo = staticProject();
