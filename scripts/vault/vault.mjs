@@ -5,18 +5,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import {
-  deriveKey,
-  fileId,
-  keyId,
-  openFile,
-  openString,
-  parseKey,
-  readHeader,
-  sealFile,
-  sealString,
-  VaultError,
-} from "./envelope.mjs";
+import { deriveKey, keyId, openFile, parseKey, readHeader, sealFile, VaultError } from "./envelope.mjs";
 import {
   classifyVaultPath,
   MARKER,
@@ -27,7 +16,6 @@ import {
   skipDir,
   skipFile,
   SRC_DIR,
-  stringId,
   VAULT_DIR,
 } from "./layout.mjs";
 
@@ -48,26 +36,6 @@ function keyFor(ring, kid, id) {
   throw new VaultError(`envelope ${id} was sealed with key ${kid}, which is not available`);
 }
 
-/** Canonical plaintext form of a strings catalog: sorted keys, two-space JSON. */
-export function canonicalStrings(obj) {
-  const sorted = Object.fromEntries(Object.keys(obj).sort().map((k) => [k, obj[k]]));
-  return Buffer.from(JSON.stringify(sorted, null, 2) + "\n", "utf8");
-}
-
-function parseStrings(buf, label) {
-  let obj;
-  try {
-    obj = JSON.parse(buf.toString("utf8"));
-  } catch {
-    throw new VaultError(`not valid JSON: ${label}`);
-  }
-  if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw new VaultError(`not a JSON object: ${label}`);
-  for (const [k, v] of Object.entries(obj)) {
-    if (typeof v !== "string") throw new VaultError(`value is not a string: ${label} ${k}`);
-  }
-  return obj;
-}
-
 // ---- reading trees ------------------------------------------------------
 
 function walk(root, rel = "", out = [], { skip = true } = {}) {
@@ -75,11 +43,11 @@ function walk(root, rel = "", out = [], { skip = true } = {}) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = rel ? `${rel}/${entry.name}` : entry.name;
     if (entry.isDirectory()) {
-      if (!skip || !skipDir(entry.name)) walk(root, path, out, { skip });
+      if (!skip || !skipDir(path)) walk(root, path, out, { skip });
     } else if (entry.isFile()) {
       if (!skip || !skipFile(entry.name)) out.push(path);
     } else {
-      throw new VaultError(`not a regular file: ${path}`);
+      throw new VaultError("found something that is not a regular file or directory");
     }
   }
   return out;
@@ -101,7 +69,7 @@ export function vaultSource(repo, ref) {
     const paths = existsSync(root) ? walk(root, "", [], { skip: false }).map((p) => `${VAULT_DIR}/${p}`) : [];
     return { paths, read: (p) => readFileSync(join(repo, p)) };
   }
-  const git = (...args) => execFileSync("git", args, { cwd: repo, maxBuffer: 1 << 30 });
+  const git = (...args) => execFileSync("git", args, { cwd: repo, maxBuffer: 1 << 30, stdio: ["ignore", "pipe", "pipe"] });
   const list =
     ref === ":"
       ? git("ls-files", "-z", "--", VAULT_DIR)
@@ -118,28 +86,17 @@ export function openVault(ring, source) {
     const cls = classifyVaultPath(path);
     if (!cls) throw new VaultError(`unexpected file in the vault: ${path}`);
     const buf = source.read(path);
-    if (cls.kind === "strings") {
-      const sealed = parseStrings(buf, path);
-      const plain = {};
-      for (const [key, value] of Object.entries(sealed)) {
-        const id = stringId(cls.deck, cls.locale, key);
-        const kid = readHeader(Buffer.from(value, "base64url"), id);
-        plain[key] = openString(keyFor(ring, kid, id), id, value);
-      }
-      tree.set(`decks/${cls.deck}/strings.${cls.locale}.json`, canonicalStrings(plain));
-    } else {
-      const kid = readHeader(buf, cls.id);
-      const file = openFile(keyFor(ring, kid, cls.id), cls.id, buf);
-      const expected = route(file.path);
-      if (expected.kind !== "file" || `${expected.dir}/${cls.id}.enc` !== path) {
-        throw new VaultError(`file envelope ${cls.id} is stored in the wrong place`);
-      }
-      // An interrupted rekey leaves a path under both key ids; the copies must agree.
-      if (tree.has(file.path) && !tree.get(file.path).equals(file.bytes)) {
-        throw new VaultError(`file envelope ${cls.id} duplicates another entry with different content`);
-      }
-      tree.set(file.path, file.bytes);
+    const kid = readHeader(buf, cls.id);
+    const key = keyFor(ring, kid, cls.id);
+    const file = openFile(key, cls.id, buf);
+    if (`${route(file.path, key).dir}/${cls.id}.enc` !== path) {
+      throw new VaultError(`file envelope ${cls.id} is stored in the wrong place`);
     }
+    // An interrupted rekey leaves a path under both key ids; the copies must agree.
+    if (tree.has(file.path) && !tree.get(file.path).equals(file.bytes)) {
+      throw new VaultError(`file envelope ${cls.id} duplicates another entry with different content`);
+    }
+    tree.set(file.path, file.bytes);
   }
   return tree;
 }
@@ -147,18 +104,21 @@ export function openVault(ring, source) {
 /** Encrypts a plaintext tree with `key` into a vault tree. */
 export function sealTree(key, plain) {
   const vault = new Map();
+  let refused = 0;
   for (const [path, bytes] of plain) {
-    const r = route(path);
-    if (r.kind === "strings") {
-      const obj = parseStrings(bytes, path);
-      const sealed = {};
-      for (const k of Object.keys(obj).sort()) sealed[k] = sealString(key, stringId(r.deck, r.locale, k), obj[k]);
-      vault.set(r.vaultPath, Buffer.from(JSON.stringify(sealed, null, 2) + "\n", "utf8"));
-    } else {
-      const { id, envelope } = sealFile(key, path, mimeFor(path), bytes);
-      vault.set(`${r.dir}/${id}.enc`, envelope);
+    let dir;
+    try {
+      ({ dir } = route(path, key));
+    } catch (e) {
+      if (!(e instanceof VaultError)) throw e;
+      refused++;
+      continue;
     }
+    const { id, envelope } = sealFile(key, path, mimeFor(path), bytes);
+    vault.set(`${dir}/${id}.enc`, envelope);
   }
+  if (refused)
+    throw new VaultError(`${refused} file(s) in .private/src have no place in the vault; nothing was sealed`);
   return vault;
 }
 
@@ -229,7 +189,7 @@ export function changedPaths(a, b) {
 /** Removed plaintext paths present in the working tree or tracked in the index. */
 export function reappearedPaths(repo, removed = REMOVED_PATHS) {
   if (removed.length === 0) return [];
-  const tracked = execFileSync("git", ["ls-files", "-z", "--", ...removed], { cwd: repo })
+  const tracked = execFileSync("git", ["ls-files", "-z", "--", ...removed], { cwd: repo, stdio: ["ignore", "pipe", "pipe"] })
     .toString("utf8")
     .split("\0")
     .filter(Boolean);
@@ -285,14 +245,7 @@ export function vaultKids(source) {
   for (const path of source.paths) {
     const cls = classifyVaultPath(path);
     if (!cls) throw new VaultError(`unexpected file in the vault: ${path}`);
-    const buf = source.read(path);
-    if (cls.kind === "strings") {
-      for (const [key, value] of Object.entries(parseStrings(buf, path))) {
-        kids.add(readHeader(Buffer.from(value, "base64url"), stringId(cls.deck, cls.locale, key)));
-      }
-    } else {
-      kids.add(readHeader(buf, cls.id));
-    }
+    kids.add(readHeader(source.read(path), cls.id));
   }
   return kids;
 }
@@ -359,8 +312,11 @@ function refuseMovedVault(repo, source) {
   }
 }
 
+/** Project and shared files are imported as they are, so seal never reformats them. */
+const VERBATIM = /^(projects|shared)\//;
+
 /**
- * Formats the mirror, then encrypts it with the primary key. Only changed
+ * Formats the mirror outside projects/ and shared/, then encrypts it with the primary key. Only changed
  * entries are rewritten; entries deleted from the mirror leave the vault.
  */
 export function seal(repo, ring, { format, removed = REMOVED_PATHS } = {}) {
@@ -373,17 +329,8 @@ export function seal(repo, ring, { format, removed = REMOVED_PATHS } = {}) {
   refuseMovedVault(repo, before);
   let plain = readPlainTree(repo);
   if (format) {
-    format([...plain.keys()].map((p) => join(repo, SRC_DIR, p)));
+    format([...plain.keys()].filter((p) => !VERBATIM.test(p)).map((p) => join(repo, SRC_DIR, p)));
     plain = readPlainTree(repo);
-  }
-  for (const [path, bytes] of plain) {
-    if (route(path).kind === "strings") {
-      const canon = canonicalStrings(parseStrings(bytes, path));
-      if (!canon.equals(bytes)) {
-        writeFileSync(join(repo, SRC_DIR, path), canon, { mode: 0o600 });
-        plain.set(path, canon);
-      }
-    }
   }
   const changed = writeVault(repo, sealTree(key, plain));
   writeMarker(repo, keyId(key), vaultSource(repo), plain);
@@ -399,12 +346,11 @@ export function sealCheck(repo, ring) {
 }
 
 /**
- * Re-encrypts the whole vault with ring.next. File ids derive from the key,
- * so files are renamed and every decks/<deck>/images.json is rewritten.
- * Order: new envelopes, then images.json, then the old envelopes go, so a
- * rerun after any interruption still finds every file. The result is reopened
- * with the next key alone and compared before rekey reports success.
- * `stopAfter` ("write" | "images") simulates an interruption in tests.
+ * Re-encrypts the whole vault with ring.next. File ids and project folder
+ * names derive from the key, so everything is renamed. New envelopes are
+ * written before the old ones go, so a rerun after an interruption still finds
+ * every file. The result is reopened with the next key alone and compared
+ * before rekey reports success. `stopAfter: "write"` simulates an interruption in tests.
  */
 export function rekey(repo, ring, { stopAfter } = {}) {
   if (!ring.next) throw new VaultError("rekey needs SITE_CONTENT_KEY_NEXT");
@@ -415,51 +361,16 @@ export function rekey(repo, ring, { stopAfter } = {}) {
   if (record && differing(record.plain, plainHashes(plain)).length) {
     throw new VaultError("the vault changed since the last unseal; unseal again before rekey");
   }
-  const newId = new Map();
-  for (const path of plain.keys()) {
-    if (route(path).kind !== "file") continue;
-    const next = fileId(ring.next, path);
-    for (const k of [ring.primary, ring.next]) newId.set(fileId(k, path), next);
-  }
   const vault = sealTree(ring.next, plain);
   writeVault(repo, vault, { keep: true });
   if (stopAfter === "write") return null;
-  const images = rewriteImageIds(repo, newId);
-  if (stopAfter === "images") return null;
   writeVault(repo, vault);
 
   const after = vaultSource(repo);
   const lost = changedPaths(plain, openVault({ primary: ring.next }, after));
   if (lost.length) throw new VaultError(`rekey check failed: ${lost.length} file(s) differ after re-encryption`);
   if (record) writeMarker(repo, keyId(ring.next), after, null, record.plain);
-  return { files: plain.size, kid: keyId(ring.next), images };
-}
-
-/** Rewrites image ids in every decks/<deck>/images.json. Returns how many files changed. */
-export function rewriteImageIds(repo, newId) {
-  const decks = join(repo, "decks");
-  if (!existsSync(decks)) return 0;
-  let changed = 0;
-  for (const deck of readdirSync(decks, { withFileTypes: true })) {
-    const file = join(decks, deck.name, "images.json");
-    if (!deck.isDirectory() || !existsSync(file)) continue;
-    const images = JSON.parse(readFileSync(file, "utf8"));
-    let touched = false;
-    for (const locales of Object.values(images)) {
-      for (const [locale, id] of Object.entries(locales)) {
-        if (!newId.has(id)) throw new VaultError(`images.json in ${deck.name} names a missing file ${id}`);
-        if (newId.get(id) !== id) {
-          locales[locale] = newId.get(id);
-          touched = true;
-        }
-      }
-    }
-    if (touched) {
-      writeFileSync(file, JSON.stringify(images, null, 2) + "\n");
-      changed++;
-    }
-  }
-  return changed;
+  return { files: plain.size, kid: keyId(ring.next) };
 }
 
 /** Writes the plaintext of the vault at `ref` and in the working tree to two private temp dirs. */

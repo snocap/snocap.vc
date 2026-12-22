@@ -69,6 +69,14 @@ jobs:
           done
           exit $status
 
+      # Private projects are served only by their Workers; reads the manifests
+      # from the vault in memory and prints only an exit status.
+      - name: Check artifact has no private project
+        env:
+          SITE_CONTENT_KEY: ${{ secrets.SITE_CONTENT_KEY }}
+          SITE_CONTENT_KEY_NEXT: ${{ secrets.SITE_CONTENT_KEY_NEXT }}
+        run: bash scripts/ci/quiet.sh pages-guard npm run project -- pages-guard dist
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
 

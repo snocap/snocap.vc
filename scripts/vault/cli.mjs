@@ -6,7 +6,8 @@
 //   unseal [--strict] [--force]
 //                         decrypt vault/ into .private/src; without a key it
 //                         skips, or with --strict exits 1
-//   seal [--check]        format and encrypt .private/src into vault/; --check
+//   seal [--check]        encrypt .private/src into vault/, formatting files outside
+//                         projects/ and shared/ first; --check
 //                         only fails when the two differ
 //   check [--staged]      keyless checks of vault/ (or the index)
 //   diff [<ref>]          plaintext diff of vault/ at <ref> (default HEAD) against
@@ -24,7 +25,7 @@ import { clean, keyringFromEnv, materializeDiff, rekey, seal, sealCheck, unseal 
 const TOOL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
 function repoRoot() {
-  return execFileSync("git", ["rev-parse", "--show-toplevel"]).toString("utf8").trim();
+  return execFileSync("git", ["rev-parse", "--show-toplevel"], { stdio: ["ignore", "pipe", "pipe"] }).toString("utf8").trim();
 }
 
 /** Formats files with the tool repo's prettier and config; no ignore file applies. */
@@ -52,6 +53,13 @@ export function prettierFormat(files) {
     const errors = (res.stderr?.toString("utf8").match(/^\[error\]/gm) ?? []).length;
     throw new VaultError(`prettier failed (exit ${res.status}, ${errors} error line(s)); run it on .private/src locally`);
   }
+}
+
+/** Only messages written for output are printed; anything else could carry a path or content. */
+export function errorLine(e) {
+  if (e instanceof VaultError) return `vault: ${e.message}`;
+  const code = e?.code ?? (typeof e?.status === "number" ? `exit ${e.status}` : "no code");
+  return `vault: unexpected error (${code})`;
 }
 
 const flag = (args, name) => args.includes(name);
@@ -108,7 +116,7 @@ const commands = {
   },
   rekey() {
     const r = rekey(repoRoot(), keyringFromEnv());
-    console.log(`vault: re-encrypted ${r.files} file(s) with key ${r.kid}; ${r.images} images.json file(s) rewritten`);
+    console.log(`vault: re-encrypted ${r.files} file(s) with key ${r.kid}`);
     console.log("vault: SITE_CONTENT_KEY_NEXT is now the key; replace SITE_CONTENT_KEY everywhere it is stored");
   },
   clean() {
@@ -124,10 +132,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     }
     commands[cmd](rest);
   } catch (e) {
-    // Any other error can carry an unsealed path, so only its code is printed.
-    console.error(
-      `vault: ${e instanceof VaultError ? e.message : `unexpected error (${e?.code ?? "no code"})`}`,
-    );
+    console.error(errorLine(e));
     process.exit(1);
   }
 }

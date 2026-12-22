@@ -6,8 +6,9 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { check } from "./check.mjs";
-import { prettierFormat } from "./cli.mjs";
+import { errorLine, prettierFormat } from "./cli.mjs";
 import { deriveKey, fileId, generateKey, keyId, parseKey, sealFile } from "./envelope.mjs";
+import { projectId } from "./layout.mjs";
 import { keyringFromEnv, openVault, rekey, seal, sealCheck, unseal, vaultSource } from "./vault.mjs";
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), "cli.mjs");
@@ -45,14 +46,6 @@ function cli(dir, env, ...args) {
 }
 
 /** A repo with a sealed fixture vault committed. */
-const SAMPLE_SLIDE = `export const S01 = ({ name }) => (
-  <section>
-    <T k="s01.title" name={name} />
-    <p>{t("s01.body")}</p>
-    <img src={img("s01.photo")} alt="" />
-  </section>
-);
-`;
 
 function sealedRepo() {
   const dir = repo();
@@ -60,23 +53,21 @@ function sealedRepo() {
   const ring = keyringFromEnv(env);
   unseal(dir, ring);
   const src = join(dir, ".private/src");
-  put(src, "decks/sample/strings.en.json", JSON.stringify({ "s01.title": "Hello {name}", "s01.body": "Body" }));
-  put(src, "decks/sample/data/table.json", '{"rows":[1,2,3]}\n');
-  put(src, "decks/sample/img/one.png", Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
+  put(src, "projects/sample/index.html", "<p>Hello</p>\n");
+  put(src, "projects/sample/slides/one.jsx", "export const One = () => <p>Body</p>;\n");
+  put(src, "projects/sample/data/table.json", '{"rows":[1,2,3]}\n');
+  put(src, "projects/sample/img/one.png", Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
   put(src, "workers/deck-gate/src/index.ts", "export const x = 1;\n");
   put(src, "site/config.json", '{"a":1}\n');
   seal(dir, ring, { format: prettierFormat });
-  const imageId = fileId(ring.primary, "decks/sample/img/one.png");
-  put(dir, "decks/sample/images.json", JSON.stringify({ "s01.photo": { en: imageId } }, null, 2) + "\n");
-  put(dir, "decks/sample/slides/s01.jsx", SAMPLE_SLIDE);
   commit(dir, "seal");
+  const imageId = fileId(ring.primary, "projects/sample/img/one.png");
   return { dir, env, ring, src, imageId };
 }
 
 test("seal writes only ciphertext with opaque file names", () => {
   const { dir } = sealedRepo();
   const tracked = git(dir, "ls-files").split("\n").filter(Boolean);
-  assert.ok(tracked.includes("vault/decks/sample/strings.en.json"));
   for (const p of tracked.filter((p) => p.startsWith("vault/") && p.endsWith(".enc"))) {
     assert.match(p.split("/").at(-1), /^[0-9a-f]{16}\.enc$/);
   }
@@ -84,7 +75,7 @@ test("seal writes only ciphertext with opaque file names", () => {
     .filter((p) => p.startsWith("vault/"))
     .map((p) => readFileSync(join(dir, p)))
     .join("");
-  for (const word of ["Hello", "Body", "rows", "index.ts", "one.png", "export const"]) {
+  for (const word of ["Hello", "Body", "rows", "index.ts", "one.png", "export const", "sample", "projects/"]) {
     assert.ok(!all.includes(word), `plaintext ${word} leaked`);
   }
   assert.equal(statSync(join(dir, ".private")).mode & 0o777, 0o700);
@@ -111,15 +102,45 @@ test("seal formats the mirror and a second seal changes nothing", () => {
   assert.equal(git(dir, "status", "--porcelain"), "");
 });
 
-test("editing one string changes only that catalog", () => {
+test("seal keeps project and shared files byte for byte, even when prettier cannot parse them", () => {
+  const { dir, env, src } = sealedRepo();
+  const files = {
+    "projects/sample/export.html": "<link rel=stylesheet href=css/site.css><script type=module src=js/app.js></script><p>a<div>b</div></p>",
+    "projects/sample/js/app.js": "import{x}from\"../lib/x.js\";x( 1 )",
+    "projects/sample/css/site.css": "a{color:red}}",
+    "shared/s.json": "{\"a\":1,   \"b\":2}",
+  };
+  for (const [path, body] of Object.entries(files)) put(src, path, body);
+  const s = cli(dir, env, "seal");
+  assert.equal(s.status, 0, s.stderr);
+  commit(dir);
+  rmSync(src, { recursive: true, force: true });
+  assert.equal(cli(dir, env, "unseal").status, 0);
+  for (const [path, body] of Object.entries(files)) assert.equal(readFileSync(join(src, path), "utf8"), body);
+  assert.equal(cli(dir, env, "seal", "--check").status, 0);
+});
+
+test("a project folder is sealed under one opaque folder, and editing a file changes only its envelope", () => {
   const { dir, ring, src } = sealedRepo();
-  put(src, "decks/sample/strings.en.json", JSON.stringify({ "s01.title": "Hello {name}", "s01.body": "Changed" }));
+  const folder = `vault/projects/${projectId(ring.primary, "sample")}`;
+  const tracked = git(dir, "ls-files", "vault/projects").trim().split("\n");
+  assert.equal(tracked.length, 4);
+  assert.ok(tracked.every((p) => p.startsWith(`${folder}/`)));
+  put(src, "projects/sample/slides/one.jsx", "export const One = () => <p>Changed</p>;\n");
   seal(dir, ring);
-  assert.deepEqual(git(dir, "diff", "--name-only").trim().split("\n"), ["vault/decks/sample/strings.en.json"]);
-  const before = JSON.parse(git(dir, "show", "HEAD:vault/decks/sample/strings.en.json"));
-  const now = JSON.parse(readFileSync(join(dir, "vault/decks/sample/strings.en.json"), "utf8"));
-  assert.equal(now["s01.title"], before["s01.title"]);
-  assert.notEqual(now["s01.body"], before["s01.body"]);
+  const id = fileId(ring.primary, "projects/sample/slides/one.jsx");
+  assert.deepEqual(git(dir, "diff", "--name-only").trim().split("\n"), [`${folder}/${id}.enc`]);
+});
+
+test("the shared private folder is sealed flat under vault/shared with opaque names", () => {
+  const { dir, ring, src } = sealedRepo();
+  put(src, "shared/img/logo.png", Buffer.from([0x89, 0x50, 0x4e, 0x47, 9]));
+  seal(dir, ring);
+  const id = fileId(ring.primary, "shared/img/logo.png");
+  assert.ok(existsSync(join(dir, `vault/shared/${id}.enc`)));
+  git(dir, "add", "-A", "vault");
+  assert.deepEqual(check(dir, { staged: true }), []);
+  assert.deepEqual([...openVault(ring, vaultSource(dir)).get("shared/img/logo.png")], [0x89, 0x50, 0x4e, 0x47, 9]);
 });
 
 test("deleting a file from the mirror removes it from the vault", () => {
@@ -201,6 +222,29 @@ test("unseal keeps tool caches in the mirror", () => {
   assert.deepEqual(sealCheck(dir, ring), []);
 });
 
+test("a project's dist and node_modules folders are content, sealed and unsealed with it", () => {
+  const { dir, ring, src } = sealedRepo();
+  put(src, "projects/demo/dist/app.js", "window.a = 1;\n");
+  put(src, "projects/demo/node_modules/pkg/index.js", "window.b = 1;\n");
+  assert.equal(sealCheck(dir, ring).length, 2);
+  seal(dir, ring);
+  assert.deepEqual(sealCheck(dir, ring), []);
+  rmSync(join(dir, ".private"), { recursive: true });
+  unseal(dir, ring);
+  assert.equal(readFileSync(join(src, "projects/demo/dist/app.js"), "utf8"), "window.a = 1;\n");
+  assert.ok(existsSync(join(src, "projects/demo/node_modules/pkg/index.js")));
+});
+
+test("seal names a count for files it will not seal, seals none of them, and seal --check agrees", () => {
+  const { dir, ring, src } = sealedRepo();
+  const before = vaultSource(dir);
+  put(src, "stray.txt", "x");
+  put(src, "projects/Bad_Name/index.html", "x");
+  assert.throws(() => seal(dir, ring), /^Error: 2 file\(s\) in .private\/src have no place in the vault/);
+  assert.deepEqual(vaultSource(dir).paths, before.paths);
+  assert.equal(sealCheck(dir, ring).length, 2);
+});
+
 test("seal refuses without an unsealed mirror", () => {
   const { dir, ring } = sealedRepo();
   rmSync(join(dir, ".private"), { recursive: true });
@@ -258,7 +302,7 @@ test("check catches a tracked removed plaintext path", () => {
 test("check catches a tracked decrypted file", () => {
   const { dir } = sealedRepo();
   git(dir, "add", "-f", ".private/src/site/config.json");
-  assert.deepEqual(check(dir, { staged: true }), ["decrypted file is tracked: .private/src/site/config.json"]);
+  assert.deepEqual(check(dir, { staged: true }), ["a decrypted file is tracked"]);
 });
 
 test("check catches a plaintext file planted in the vault", () => {
@@ -269,43 +313,17 @@ test("check catches a plaintext file planted in the vault", () => {
   assert.deepEqual(check(dir, { staged: true }), ["unexpected file in the vault: vault/site/notes.txt"]);
 });
 
-test("check catches an invalid envelope and a plaintext catalog value", () => {
+test("check catches an invalid envelope", () => {
   const { dir } = sealedRepo();
   put(dir, "vault/site/0123456789abcdef.enc", "plaintext");
-  const cat = join(dir, "vault/decks/sample/strings.en.json");
-  const obj = JSON.parse(readFileSync(cat, "utf8"));
-  obj["s01.body"] = "plain words";
-  writeFileSync(cat, JSON.stringify(obj));
   const problems = check(dir);
   assert.ok(problems.includes("not a vault envelope: 0123456789abcdef"), problems.join("; "));
-  assert.ok(problems.includes("not a vault string: vault/decks/sample/strings.en.json s01.body"), problems.join("; "));
 });
 
-test("check catches planted literal text in a template and an unused catalog key", () => {
+test("check catches a plaintext folder named after a project", () => {
   const { dir } = sealedRepo();
-  put(dir, "decks/sample/slides/s01.jsx", SAMPLE_SLIDE.replace('{t("s01.body")}', "Planted words"));
-  assert.deepEqual(check(dir), [
-    "decks/sample/slides/s01.jsx:4: literal text in a template",
-    "sample/en: string key s01.body is unused",
-  ]);
-  assert.deepEqual(check(dir, { staged: true }), []);
-});
-
-test("check allows only known file kinds under decks/", () => {
-  const { dir } = sealedRepo();
-  put(dir, "decks/sample/strings.en.json", "{}");
-  put(dir, "decks/sample/data.json", "{}");
-  put(dir, "decks/sample/img/one.png", "x");
-  put(dir, "decks/engine/notes.json", "{}");
-  const expected = [
-    "not an allowed file under decks/: decks/engine/notes.json",
-    "not an allowed file under decks/: decks/sample/data.json",
-    "not an allowed file under decks/: decks/sample/img/one.png",
-    "not an allowed file under decks/: decks/sample/strings.en.json",
-  ];
-  assert.deepEqual(check(dir).sort(), expected);
-  git(dir, "add", "decks");
-  assert.deepEqual(check(dir, { staged: true }).sort(), expected);
+  put(dir, "vault/projects/sample/0123456789abcdef.enc", "x");
+  assert.ok(check(dir).includes("unexpected file in the vault: vault/projects/sample/0123456789abcdef.enc"));
 });
 
 test("the mirror directory ignores itself without a repo .gitignore entry", () => {
@@ -322,13 +340,7 @@ test("check --staged reads the index, not the working tree", () => {
   assert.deepEqual(check(dir, { staged: true }), []);
 });
 
-test("check catches an images.json entry with no vault file", () => {
-  const { dir } = sealedRepo();
-  put(dir, "decks/sample/images.json", JSON.stringify({ "s01.photo": { en: "00000000000000ff" } }));
-  assert.deepEqual(check(dir), ["decks/sample/images.json: s01.photo (en) names a missing vault file 00000000000000ff"]);
-});
-
-test("rekey renames files, rewrites images.json and keeps the plaintext", () => {
+test("rekey renames files and project folders and keeps the plaintext", () => {
   const { dir, env, ring, imageId } = sealedRepo();
   const plainBefore = openVault(ring, vaultSource(dir));
   const nextKey = generateKey();
@@ -337,12 +349,10 @@ test("rekey renames files, rewrites images.json and keeps the plaintext", () => 
   const next = deriveKey(parseKey(nextKey));
   assert.match(r.stdout, new RegExp(`with key ${keyId(next)}`));
 
-  const newImage = fileId(next, "decks/sample/img/one.png");
+  const newImage = fileId(next, "projects/sample/img/one.png");
   assert.notEqual(newImage, imageId);
-  const images = JSON.parse(readFileSync(join(dir, "decks/sample/images.json"), "utf8"));
-  assert.equal(images["s01.photo"].en, newImage);
-  assert.ok(existsSync(join(dir, `vault/decks/sample/files/${newImage}.enc`)));
-  assert.ok(!existsSync(join(dir, `vault/decks/sample/files/${imageId}.enc`)));
+  assert.ok(existsSync(join(dir, `vault/projects/${projectId(next, "sample")}/${newImage}.enc`)));
+  assert.ok(!existsSync(join(dir, `vault/projects/${projectId(ring.primary, "sample")}`)));
 
   const nextRing = keyringFromEnv({ SITE_CONTENT_KEY: nextKey });
   assert.deepEqual(openVault(nextRing, vaultSource(dir)), plainBefore);
@@ -350,7 +360,7 @@ test("rekey renames files, rewrites images.json and keeps the plaintext", () => 
   assert.throws(() => openVault(ring, vaultSource(dir)), /not available/);
 });
 
-for (const stopAfter of ["write", "images"]) {
+for (const stopAfter of ["write"]) {
   test(`a rekey interrupted after ${stopAfter} loses nothing and a rerun finishes it`, () => {
     const { dir, ring, env } = sealedRepo();
     const plainBefore = openVault(ring, vaultSource(dir));
@@ -411,4 +421,20 @@ test("diff shows plaintext changes against a ref and cleans up", () => {
   assert.match(r.stdout, /-\{ "a": 1 \}/);
   assert.match(r.stdout, /\+\{ "a": 2 \}/);
   assert.ok(!existsSync(join(dir, ".private/diff")));
+});
+
+test("an unexpected error prints its code, never a path or content", () => {
+  const err = Object.assign(new Error("EACCES: open '/x/.private/src/projects/sample/index.html' <p>Hello</p>"), {
+    code: "EACCES",
+  });
+  assert.equal(errorLine(err), "vault: unexpected error (EACCES)");
+  assert.equal(errorLine(Object.assign(new Error("Command failed: git show secret"), { status: 128 })), "vault: unexpected error (exit 128)");
+});
+
+test("a failing git call inside a command prints only the error code line", () => {
+  const { dir, env } = sealedRepo();
+  const res = cli(dir, env, "diff", "no-such-ref-sample");
+  assert.equal(res.status, 1);
+  assert.equal(res.stdout, "");
+  assert.equal(res.stderr, "vault: unexpected error (exit 128)\n");
 });

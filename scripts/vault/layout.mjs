@@ -1,15 +1,16 @@
 // Where each decrypted path lives in the vault.
 //
-//   .private/src/decks/<deck>/strings.<locale>.json -> vault/decks/<deck>/strings.<locale>.json
-//   .private/src/decks/<deck>/<path>                -> vault/decks/<deck>/files/<id>.enc
-//   .private/src/workers/<gate dir>/<path>          -> vault/gates/<gate>/<id>.enc
-//   .private/src/site/<path>                        -> vault/site/<id>.enc
-//   .private/src/ops/<path>                         -> vault/ops/<id>.enc
+//   .private/src/projects/<name>/<path>    -> vault/projects/<project id>/<id>.enc
+//   .private/src/workers/<gate dir>/<path> -> vault/gates/<gate>/<id>.enc
+//   .private/src/shared/<path>             -> vault/shared/<id>.enc
+//   .private/src/site/<path>               -> vault/site/<id>.enc
+//   .private/src/ops/<path>                -> vault/ops/<id>.enc
 //
 // A file's logical path (relative to .private/src) is sealed inside its
-// envelope; the vault filename is only its opaque id.
+// envelope; the vault filename is only its opaque id. A project's folder name
+// is a keyed id too, so neither names nor paths of projects show in the repo.
 import { posix } from "node:path";
-import { VaultError } from "./envelope.mjs";
+import { fileId, VaultError } from "./envelope.mjs";
 
 export const VAULT_DIR = "vault";
 export const PRIVATE_DIR = ".private";
@@ -31,6 +32,8 @@ export const GATES = {
  * added in the same change that moves the path into the vault.
  */
 export const REMOVED_PATHS = [
+  "decks",
+  "projects",
   "public/deck",
   "public/dataroom",
   "workers/deck-gate",
@@ -40,73 +43,69 @@ export const REMOVED_PATHS = [
   "workers/shared",
 ];
 
-/** Directories never sealed: tool caches created by running code in .private/src. */
-const SKIP_DIRS = new Set(["node_modules", ".wrangler", "dist", ".astro"]);
+/**
+ * Tool caches created by running code in .private/src, never sealed: only at
+ * the top of .private/src or of a Worker folder, where the tools write them.
+ * The same names anywhere else, a project included, are content.
+ */
+const CACHE_DIRS = new Set(["node_modules", ".wrangler", ".astro"]);
 const SKIP_FILES = new Set([".DS_Store", MARKER]);
 
 const NAME = /^[a-z0-9][a-z0-9-]*$/;
-const STRINGS = /^strings\.([a-z]{2}(?:-[A-Z]{2})?)\.json$/;
 
-export function skipDir(name) {
-  return SKIP_DIRS.has(name);
+/** Folders of .private/src sealed flat into vault/<folder>/. */
+const FLAT = new Set(["shared", "site", "ops"]);
+
+/** True for a tool cache; `path` is relative to .private/src. */
+export function skipDir(path) {
+  const parts = path.split("/");
+  if (!CACHE_DIRS.has(parts.at(-1))) return false;
+  return parts.length === 1 || (parts.length === 3 && parts[0] === "workers");
 }
 
 export function skipFile(name) {
   return SKIP_FILES.has(name);
 }
 
+/** The opaque vault folder name of project `name` under key `derived`. */
+export function projectId(derived, name) {
+  return fileId(derived, `projects/${name}`);
+}
+
 /**
- * Routes a path relative to .private/src. Returns
- * { kind: "strings", vaultPath, deck, locale } or { kind: "file", dir }.
+ * Routes a path relative to .private/src to its vault directory: { kind: "file", dir }.
+ * Project folders are named by `derived`, the key the vault is sealed with.
+ * The error names no path, since it can reach CI output.
  */
-export function route(path) {
+export function route(path, derived) {
   const parts = path.split("/");
   if (parts.some((p) => p === "" || p === "." || p === "..")) {
-    throw new VaultError(`unsupported path in .private/src: ${path}`);
+    throw new VaultError("a path in .private/src is not a plain relative path");
   }
   const [top, name, ...rest] = parts;
-  if (top === "decks" && NAME.test(name ?? "") && rest.length > 0) {
-    const m = rest.length === 1 ? STRINGS.exec(rest[0]) : null;
-    if (m) {
-      return { kind: "strings", vaultPath: `${VAULT_DIR}/decks/${name}/${rest[0]}`, deck: name, locale: m[1] };
-    }
-    return { kind: "file", dir: `${VAULT_DIR}/decks/${name}/files` };
+  if (top === "projects" && NAME.test(name ?? "") && rest.length > 0) {
+    return { kind: "file", dir: `${VAULT_DIR}/projects/${projectId(derived, name)}` };
   }
   if (top === "workers" && Object.hasOwn(GATES, name ?? "") && rest.length > 0) {
     return { kind: "file", dir: `${VAULT_DIR}/gates/${GATES[name]}` };
   }
-  if ((top === "site" || top === "ops") && parts.length > 1) {
+  if (FLAT.has(top) && parts.length > 1) {
     return { kind: "file", dir: `${VAULT_DIR}/${top}` };
   }
-  throw new VaultError(`path has no place in the vault: ${path}`);
+  throw new VaultError("a path in .private/src has no place in the vault");
 }
 
 /** Classifies a repo-relative path under vault/, or returns null if it is not a valid vault entry. */
 export function classifyVaultPath(path) {
   const parts = path.split("/");
-  if (parts[0] !== VAULT_DIR) return null;
-  const enc = (name) => /^[0-9a-f]{16}\.enc$/.test(name);
-  if (parts[1] === "decks" && NAME.test(parts[2] ?? "")) {
-    if (parts.length === 4) {
-      const m = STRINGS.exec(parts[3]);
-      return m ? { kind: "strings", deck: parts[2], locale: m[1] } : null;
-    }
-    if (parts.length === 5 && parts[3] === "files" && enc(parts[4])) {
-      return { kind: "file", id: parts[4].slice(0, 16) };
-    }
-    return null;
-  }
-  if (parts[1] === "gates" && Object.values(GATES).includes(parts[2]) && parts.length === 4 && enc(parts[3])) {
-    return { kind: "file", id: parts[3].slice(0, 16) };
-  }
-  if ((parts[1] === "site" || parts[1] === "ops") && parts.length === 3 && enc(parts[2])) {
-    return { kind: "file", id: parts[2].slice(0, 16) };
-  }
+  if (parts[0] !== VAULT_DIR || parts.length < 3) return null;
+  const name = parts[parts.length - 1];
+  if (!/^[0-9a-f]{16}\.enc$/.test(name)) return null;
+  const file = { kind: "file", id: name.slice(0, 16) };
+  if (parts[1] === "projects" && /^[0-9a-f]{16}$/.test(parts[2] ?? "") && parts.length === 4) return file;
+  if (parts[1] === "gates" && Object.values(GATES).includes(parts[2]) && parts.length === 4) return file;
+  if (FLAT.has(parts[1]) && parts.length === 3) return file;
   return null;
-}
-
-export function stringId(deck, locale, key) {
-  return `${deck}/${locale}/${key}`;
 }
 
 const MIME = {

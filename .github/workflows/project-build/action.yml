@@ -1,0 +1,53 @@
+name: "Project build"
+description: "Build the unsealed projects, optimize them, print their PDFs and check their size budgets, printing only exit statuses"
+inputs:
+  worker:
+    description: "Build only the projects this Worker fronts; empty builds all"
+    required: false
+    default: ""
+  site-content-key:
+    description: "SITE_CONTENT_KEY, for the projects' versions"
+    required: true
+  site-content-key-next:
+    description: "SITE_CONTENT_KEY_NEXT, set only during a key rotation; empty means absent"
+    required: false
+    default: ""
+
+# The deploy and the PR checks both run these steps, so a project that would
+# break the deploy fails its PR first. Expects an unsealed checkout
+# (./.github/workflows/unseal).
+runs:
+  using: "composite"
+  steps:
+    - name: Verify deck assets
+      shell: bash
+      run: bash scripts/ci/quiet.sh verify-deck npm run verify-deck
+
+    - name: Build projects
+      shell: bash
+      env:
+        SITE_CONTENT_KEY: ${{ inputs.site-content-key }}
+        SITE_CONTENT_KEY_NEXT: ${{ inputs.site-content-key-next }}
+      run: bash scripts/ci/quiet.sh project-build npm run project -- build ${{ inputs.worker && format('--worker {0}', inputs.worker) || '' }}
+
+    - name: Optimize deck images
+      shell: bash
+      run: bash scripts/ci/quiet.sh optimize-deck npm run optimize-deck
+
+    # compress-pdf.mjs needs ghostscript, or the budget check below fails.
+    - name: Install ghostscript
+      shell: bash
+      run: |
+        if ! command -v gs >/dev/null; then
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ghostscript
+        fi
+        gs --version
+
+    - name: Generate deck PDF
+      shell: bash
+      run: bash scripts/ci/quiet.sh deck-pdf npm run pdf
+
+    - name: Check deck size budgets
+      shell: bash
+      run: bash scripts/ci/quiet.sh check-deck npm run check:deck
