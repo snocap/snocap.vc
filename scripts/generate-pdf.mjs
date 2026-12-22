@@ -15,7 +15,7 @@ import { serve } from "./project/serve.mjs";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
 const PORT = 4321;
-const PROJECTS = projectOutputs(REPO).filter((p) => p.pdf);
+const PROJECTS = projectOutputs(REPO).filter((p) => p.pdf && !p.ownPdf);
 
 let browser;
 let server;
@@ -115,11 +115,6 @@ try {
       printBackground: true,
       preferCSSPageSize: false,
     });
-
-    if (project.pdfAlias) {
-      const { copyFile } = await import("node:fs/promises");
-      await copyFile(project.pdf, project.pdfAlias);
-    }
 
     console.log(
       `PDF ${i + 1} generated: ${(pdf.byteLength / 1048576).toFixed(1)}MB`,

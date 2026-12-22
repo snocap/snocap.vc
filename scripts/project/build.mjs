@@ -143,8 +143,9 @@ export function claimedPaths(m) {
 }
 
 /**
- * Each Worker's route table, { worker: [{ output, pdf? }] }, sorted. Fails when
- * two projects claim one path.
+ * Each Worker's route table, { worker: [{ output, build, pdf?, ownPdf? }] },
+ * sorted. `ownPdf` means the project ships its own file where the gate serves
+ * its PDF, so none is generated. Fails when two projects claim one path.
  */
 export function routeTables(repo) {
   const owner = new Set();
@@ -155,9 +156,14 @@ export function routeTables(repo) {
       if (owner.has(p)) throw new BuildError("two projects claim one path");
       owner.add(p);
     }
-    (tables[m.worker] ??= []).push(
-      m.pdf ? { output: outputOf(m), pdf: m.pdf } : { output: outputOf(m) },
-    );
+    const output = outputOf(m);
+    const entry = { output, build: m.build };
+    if (m.pdf) {
+      entry.pdf = m.pdf;
+      const own = `${output.split("/").pop()}.pdf`;
+      if (existsSync(join(repo, PROJECTS_DIR, name, own))) entry.ownPdf = true;
+    }
+    (tables[m.worker] ??= []).push(entry);
   }
   for (const t of Object.values(tables))
     t.sort((a, b) => a.output.localeCompare(b.output));

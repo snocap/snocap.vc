@@ -60,13 +60,7 @@
  *   GS_BIN              ghostscript binary (default "gs")
  */
 import { spawnSync } from "node:child_process";
-import {
-  copyFileSync,
-  existsSync,
-  renameSync,
-  statSync,
-  unlinkSync,
-} from "node:fs";
+import { existsSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { projectOutputs } from "./project/outputs.mjs";
 
@@ -111,7 +105,7 @@ if (version.status !== 0) {
   process.exit(0);
 }
 
-function compress(pdf, alias, n) {
+function compress(pdf, n) {
   const tmp = pdf + ".tmp";
   if (!existsSync(pdf)) {
     console.warn(`⚠ PDF ${n} is missing — nothing to compress`);
@@ -184,7 +178,6 @@ function compress(pdf, alias, n) {
   }
 
   renameSync(tmp, pdf);
-  if (alias) copyFileSync(pdf, alias);
   console.log(
     `PDF compressed: ${(before / MB).toFixed(2)}MB → ${(after / MB).toFixed(2)}MB` +
       ` (-${((1 - after / before) * 100).toFixed(0)}%, ${pagesAfter} pages,` +
@@ -193,5 +186,5 @@ function compress(pdf, alias, n) {
   );
 }
 
-const pdfs = projectOutputs(REPO).filter((p) => p.pdf);
-for (const [i, p] of pdfs.entries()) compress(p.pdf, p.pdfAlias, i + 1);
+const pdfs = projectOutputs(REPO).filter((p) => p.pdf && !p.ownPdf);
+for (const [i, p] of pdfs.entries()) compress(p.pdf, i + 1);

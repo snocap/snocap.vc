@@ -264,7 +264,8 @@ async function optimize(DECK_DIR, skip) {
 }
 
 let ok = true;
-for (const p of projectOutputs(REPO)) {
+// A static project ships as it was made; only its total size is checked.
+for (const p of projectOutputs(REPO).filter((p) => p.build === "bundle")) {
   if (!(await optimize(p.dir, p.nested))) ok = false;
 }
 if (!ok) process.exit(1);

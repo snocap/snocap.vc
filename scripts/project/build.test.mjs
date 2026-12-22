@@ -187,8 +187,8 @@ test("a throwaway static project is copied verbatim and routed by its Worker's t
     readFileSync(join(repo, ROUTES_DIR, "deck-gate.json"), "utf8"),
   );
   assert.deepEqual(table, [
-    { output: "deck", pdf: "/deck.pdf" },
-    { output: "deck/demo" },
+    { output: "deck", build: "bundle", pdf: "/deck.pdf" },
+    { output: "deck/demo", build: "static" },
   ]);
   assert.ok(resolvePath(repo, "/deck/demo/"));
   assert.ok(resolvePath(repo, "/deck/"));
@@ -203,6 +203,29 @@ test("rebuilding an outer project keeps a project nested in its output", async (
   const before = read(repo, "deck-gate/deck/demo/index.html");
   await buildProject(repo, "main", { env });
   assert.equal(read(repo, "deck-gate/deck/demo/index.html"), before);
+});
+
+test("a project that ships the file at its PDF path is marked so nothing generates it", async () => {
+  const shipped = staticProject("/deck/demo/");
+  shipped["project.json"] = JSON.stringify({
+    path: "/deck/demo/",
+    worker: "deck-gate",
+    build: "static",
+    pdf: "/deck/demo.pdf",
+  });
+  shipped["demo.pdf"] = "%PDF shipped";
+  const { repo, env } = fixture({ main: bundleProject(), demo: shipped });
+  await buildAll(repo, { env });
+  assert.deepEqual(routeTables(repo)["deck-gate"], [
+    { output: "deck", build: "bundle", pdf: "/deck.pdf" },
+    {
+      output: "deck/demo",
+      build: "static",
+      pdf: "/deck/demo.pdf",
+      ownPdf: true,
+    },
+  ]);
+  assert.equal(read(repo, "deck-gate/deck/demo/demo.pdf"), "%PDF shipped");
 });
 
 test("two projects claiming one path fail the build", () => {

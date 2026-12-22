@@ -7,9 +7,10 @@ import { join, posix } from "node:path";
 import { OUT_ROOT, ROUTES_DIR } from "./build.mjs";
 
 /**
- * [{ dir, url, pdf?, pdfAlias?, nested }] for every project `worker` fronts:
- * `pdf` is the file the PDF is written to, `pdfAlias` the manifest's PDF path
- * when it is a second file, `nested` the output dirs of projects inside `dir`.
+ * [{ dir, url, build, pdf?, ownPdf, nested }] for every project `worker`
+ * fronts: `pdf` is the one file the gate serves for the manifest's PDF path,
+ * `ownPdf` that the project ships that file itself (so nothing generates it),
+ * `nested` the output dirs of projects inside `dir`.
  */
 export function projectOutputs(repo, worker = "deck-gate") {
   const file = join(repo, ROUTES_DIR, `${worker}.json`);
@@ -17,13 +18,15 @@ export function projectOutputs(repo, worker = "deck-gate") {
   const table = JSON.parse(readFileSync(file, "utf8"));
   const root = join(repo, OUT_ROOT, worker);
   const dirOf = (output) => join(root, output);
-  return table.map(({ output, pdf }) => {
-    const own = `/${output}/${posix.basename(output)}.pdf`;
+  return table.map(({ output, build, pdf, ownPdf }) => {
     return {
       dir: dirOf(output),
       url: `/${output}/`,
-      pdf: pdf ? join(root, own) : undefined,
-      pdfAlias: pdf && pdf !== own ? join(root, pdf) : undefined,
+      build,
+      pdf: pdf
+        ? join(root, output, `${posix.basename(output)}.pdf`)
+        : undefined,
+      ownPdf: ownPdf === true,
       nested: table
         .filter((o) => o.output.startsWith(`${output}/`))
         .map((o) => dirOf(o.output)),
