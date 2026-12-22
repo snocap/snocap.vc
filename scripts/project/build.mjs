@@ -57,9 +57,12 @@ export const MANIFEST = "project.json";
 /** The Workers that may front a non-public project; any other needs `"public": true`. */
 export const PRIVATE_WORKERS = new Set(["deck-gate", "dataroom-gate"]);
 
+/** The viewer tables the gate Workers serve themselves; no project may sit on one. */
+const ADMIN_PATHS = ["/deck/admin", "/dataroom/admin"];
+
 const JSX = /\.[jt]sx$/i;
 const PATH = /^\/(?:[a-z0-9][a-z0-9-]*\/)+$/;
-const PDF = /^\/[a-z0-9][a-z0-9/-]*\.pdf$/;
+const PDF = /^\/(?:[a-z0-9][a-z0-9-]*\/)*[a-z0-9][a-z0-9-]*\.pdf$/;
 const TRACKING = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const NAME = /^[a-z0-9][a-z0-9-]*$/;
 const KEYS = new Set(["path", "worker", "build", "pdf", "tracking", "public"]);
@@ -140,6 +143,12 @@ export function readManifest(repo, name) {
     throw new BuildError(
       "a project names a Worker that serves no project files",
     );
+  const onAdmin = (p) =>
+    ADMIN_PATHS.some(
+      (a) => p === a || p.startsWith(`${a}/`) || p === `${a}.pdf`,
+    );
+  if (onAdmin(m.path) || (m.pdf && onAdmin(m.pdf)))
+    throw new BuildError("a project path is a Worker's own admin path");
   const routed = (p) => worker.prefixes.some((prefix) => p.startsWith(prefix));
   if (!routed(m.path) || (m.pdf && !routed(m.pdf)))
     throw new BuildError("a project path is not routed to its Worker");
@@ -477,6 +486,19 @@ export async function buildProject(repo, name) {
       .map((o) => join(repo, OUT_ROOT, o.worker, outputOf(o)))
       .filter((p) => p.startsWith(out + "/")),
   );
+  const writes = [
+    ...copies,
+    ...[...used].map((f) => sharedName(repo, f)),
+    ...(bundled !== undefined ? ["deck.js"] : []),
+    ...(m.tracking ? ["deck-tracker.js"] : []),
+    "index.html",
+  ];
+  if (
+    writes.some((rel) =>
+      [...nested].some((n) => join(out, rel).startsWith(n + "/")),
+    )
+  )
+    throw new BuildError("two projects claim one path");
   cleanOutput(out, nested);
   const put = (rel, write) => {
     mkdirSync(dirname(join(out, rel)), { recursive: true });

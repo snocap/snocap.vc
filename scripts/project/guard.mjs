@@ -6,8 +6,13 @@ import { join } from "node:path";
 import { keyringFromEnv, openVault, vaultSource } from "../vault/vault.mjs";
 import { BuildError, MANIFEST } from "./build.mjs";
 
-/** Counts the project paths checked and how many of them exist under `dist`. */
+/**
+ * Counts the project paths checked and how many of them exist under `dist`,
+ * as a file or folder or as the `.html` page Pages serves at that URL.
+ */
 export function pagesGuard(repo, dist, { env = process.env } = {}) {
+  if (!existsSync(join(dist, "index.html")))
+    throw new BuildError("no Pages build to check");
   const plain = openVault(keyringFromEnv(env), vaultSource(repo));
   let checked = 0;
   let found = 0;
@@ -26,7 +31,8 @@ export function pagesGuard(repo, dist, { env = process.env } = {}) {
     for (const p of [m.path, m.pdf].filter((p) => typeof p === "string")) {
       checked++;
       const rel = p.replace(/^\/+|\/+$/g, "");
-      if (rel && existsSync(join(dist, rel))) found++;
+      if (rel && [rel, `${rel}.html`].some((r) => existsSync(join(dist, r))))
+        found++;
     }
   }
   return { checked, found };

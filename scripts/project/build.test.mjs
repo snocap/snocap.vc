@@ -321,6 +321,14 @@ test("two projects claiming one path fail the build", () => {
   assert.throws(() => routeTables(repo), /two projects claim one path/);
 });
 
+test("a project whose files fall inside another project's folder fails the build", async () => {
+  const { repo, env } = fixture({
+    inner: staticProject("/deck/x/docs/"),
+    outer: staticProject("/deck/x/"),
+  });
+  await assert.rejects(buildAll(repo, { env }), /two projects claim one path/);
+});
+
 test("a manifest is refused when its Worker cannot serve it as asked", () => {
   const cases = [
     [
@@ -355,6 +363,19 @@ test("a manifest is refused when its Worker cannot serve it as asked", () => {
     [
       { path: "/link/x/", worker: "link", build: "static" },
       /must say "public": true/,
+    ],
+    [
+      { path: "/deck/admin/", worker: "deck-gate", build: "static" },
+      /own admin path/,
+    ],
+    [
+      {
+        path: "/deck/",
+        worker: "deck-gate",
+        build: "static",
+        pdf: "/deck//dbl.pdf",
+      },
+      /needs path, worker and build/,
     ],
   ];
   for (const [manifest, error] of cases) {
@@ -436,8 +457,12 @@ test("the Pages guard finds a project path in a Pages build from the sealed mani
   seal(repo, ring);
   rmSync(join(repo, ".private"), { recursive: true });
   const dist = join(repo, "dist");
-  mkdirSync(dist);
+  assert.throws(() => pagesGuard(repo, dist, { env }), /no Pages build/);
+  put(dist, "index.html", "home");
   assert.deepEqual(pagesGuard(repo, dist, { env }), { checked: 1, found: 0 });
+  put(dist, "deck/demo.html", "x");
+  assert.deepEqual(pagesGuard(repo, dist, { env }), { checked: 1, found: 1 });
+  rmSync(join(dist, "deck/demo.html"));
   put(dist, "deck/demo/index.html", "x");
   assert.deepEqual(pagesGuard(repo, dist, { env }), { checked: 1, found: 1 });
 });

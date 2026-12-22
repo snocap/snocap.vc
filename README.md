@@ -88,16 +88,20 @@ project folder, fails the build. Only the Workers in `PRIVATE_WORKERS` (`scripts
 front a project that does not say `"public": true`. Adding one is: drop in the folder, write `project.json`, seal,
 commit; the Worker's route table is generated from the manifests at build time.
 
-Editing loop:
+Editing loop (the unseal, serve, seal and diff commands each need
+`SITE_CONTENT_KEY` set, as above):
 
-1. `npm run vault -- unseal`
+1. `npm ci`, then `npm run vault -- unseal`
 2. Edit files in `.private/src/projects/<name>/`.
 3. `npm run project -- serve <name>` builds it and serves `.private/out` with
    `public/assets` at `/assets` (`--port` to change it).
 4. `npm run vault -- seal`, then `npm run vault -- seal --check`,
    `npm run vault:check` and `npm test`.
-5. Commit `vault/`. Review with `npm run vault -- diff`: GitHub shows only
-   ciphertext. `.private` is never committed.
+5. Review with `npm run vault -- diff` before committing (it compares against
+   `HEAD`; GitHub shows only ciphertext), then commit `vault/`. For a committed
+   branch, `npm run vault -- diff origin/main`. A ref from before projects were
+   sealed folders uses the older vault layout and cannot be diffed against;
+   compare the two unsealed trees instead. `.private` is never committed.
 
 The deck pipeline, as CI runs it (`.github/workflows/project-build`, run by the
 deploy and by the checks on every pull request):
