@@ -1,5 +1,5 @@
 /**
- * Shrink .private/out/deck-gate/deck/deck.pdf after generate-pdf.mjs has produced it.
+ * Shrink each project PDF after generate-pdf.mjs has produced it.
  *
  * Why this step has to exist
  * --------------------------
@@ -67,16 +67,10 @@ import {
   statSync,
   unlinkSync,
 } from "node:fs";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { OUT_ROOT } from "./project/build.mjs";
+import { projectOutputs } from "./project/outputs.mjs";
 
-const OUT_DIR = `${OUT_ROOT}/deck-gate`;
-
-const DIST = fileURLToPath(new URL(`../${OUT_DIR}`, import.meta.url));
-const PDF = join(DIST, "deck", "deck.pdf");
-const PDF_ALT = join(DIST, "deck.pdf");
-const TMP = PDF + ".tmp";
+const REPO = fileURLToPath(new URL("..", import.meta.url));
 
 const GS = process.env.GS_BIN || "gs";
 const DPI = Number(process.env.DECK_PDF_IMAGE_DPI || 96);
@@ -107,13 +101,6 @@ function pageCount(file) {
   return n;
 }
 
-if (!existsSync(PDF)) {
-  console.warn(
-    "⚠ no .private/out/deck-gate/deck/deck.pdf — nothing to compress",
-  );
-  process.exit(0);
-}
-
 const version = gs(["--version"]);
 if (version.status !== 0) {
   // Same posture as generate-pdf.mjs without Chrome: local dev keeps working,
@@ -124,77 +111,87 @@ if (version.status !== 0) {
   process.exit(0);
 }
 
-const before = statSync(PDF).size;
-const pagesBefore = pageCount(PDF);
+function compress(pdf, alias, n) {
+  const tmp = pdf + ".tmp";
+  if (!existsSync(pdf)) {
+    console.warn(`⚠ PDF ${n} is missing — nothing to compress`);
+    return;
+  }
+  const before = statSync(pdf).size;
+  const pagesBefore = pageCount(pdf);
 
-const result = gs([
-  "-sDEVICE=pdfwrite",
-  // gs defaults to /PageByPage, rotating any slide whose text it judges mostly
-  // vertical (the closing slide came out landscape-on-its-side). Slides are
-  // always 16:9 as laid out, so keep every page as printed.
-  "-dAutoRotatePages=/None",
-  "-dCompatibilityLevel=1.7",
-  "-dNOPAUSE",
-  "-dBATCH",
-  "-dQUIET",
-  "-dDetectDuplicateImages=true",
-  "-dCompressFonts=true",
-  "-dSubsetFonts=true",
-  // Force JPEG for every image rather than letting ghostscript keep the
-  // lossless encoding Chrome chose — that encoding is the whole problem.
-  "-dAutoFilterColorImages=false",
-  "-dColorImageFilter=/DCTEncode",
-  "-dEncodeColorImages=true",
-  "-dDownsampleColorImages=true",
-  "-dColorImageDownsampleType=/Bicubic",
-  `-dColorImageResolution=${DPI}`,
-  // Downsample as soon as an image exceeds the cap (the 1.5x default would let
-  // a 4600px hero raster through untouched).
-  "-dColorImageDownsampleThreshold=1.0",
-  "-dAutoFilterGrayImages=false",
-  "-dGrayImageFilter=/DCTEncode",
-  "-dEncodeGrayImages=true",
-  "-dDownsampleGrayImages=true",
-  "-dGrayImageDownsampleType=/Bicubic",
-  `-dGrayImageResolution=${DPI}`,
-  "-dGrayImageDownsampleThreshold=1.0",
-  `-sOutputFile=${TMP}`,
-  // HSamples/VSamples [1 1 1 1] is 4:4:4 — no chroma subsampling. The deck puts
-  // fine white type over saturated photography, which is where 4:2:0 fringes.
-  "-c",
-  `<</ColorImageDict <</QFactor ${QFACTOR} /Blend 1 /HSamples [1 1 1 1] /VSamples [1 1 1 1]>>` +
-    ` /GrayImageDict <</QFactor ${QFACTOR} /Blend 1 /HSamples [1 1 1 1] /VSamples [1 1 1 1]>> >> setdistillerparams`,
-  "-f",
-  PDF,
-]);
+  const result = gs([
+    "-sDEVICE=pdfwrite",
+    // gs defaults to /PageByPage, rotating any slide whose text it judges mostly
+    // vertical (the closing slide came out landscape-on-its-side). Slides are
+    // always 16:9 as laid out, so keep every page as printed.
+    "-dAutoRotatePages=/None",
+    "-dCompatibilityLevel=1.7",
+    "-dNOPAUSE",
+    "-dBATCH",
+    "-dQUIET",
+    "-dDetectDuplicateImages=true",
+    "-dCompressFonts=true",
+    "-dSubsetFonts=true",
+    // Force JPEG for every image rather than letting ghostscript keep the
+    // lossless encoding Chrome chose — that encoding is the whole problem.
+    "-dAutoFilterColorImages=false",
+    "-dColorImageFilter=/DCTEncode",
+    "-dEncodeColorImages=true",
+    "-dDownsampleColorImages=true",
+    "-dColorImageDownsampleType=/Bicubic",
+    `-dColorImageResolution=${DPI}`,
+    // Downsample as soon as an image exceeds the cap (the 1.5x default would let
+    // a 4600px hero raster through untouched).
+    "-dColorImageDownsampleThreshold=1.0",
+    "-dAutoFilterGrayImages=false",
+    "-dGrayImageFilter=/DCTEncode",
+    "-dEncodeGrayImages=true",
+    "-dDownsampleGrayImages=true",
+    "-dGrayImageDownsampleType=/Bicubic",
+    `-dGrayImageResolution=${DPI}`,
+    "-dGrayImageDownsampleThreshold=1.0",
+    `-sOutputFile=${tmp}`,
+    // HSamples/VSamples [1 1 1 1] is 4:4:4 — no chroma subsampling. The deck puts
+    // fine white type over saturated photography, which is where 4:2:0 fringes.
+    "-c",
+    `<</ColorImageDict <</QFactor ${QFACTOR} /Blend 1 /HSamples [1 1 1 1] /VSamples [1 1 1 1]>>` +
+      ` /GrayImageDict <</QFactor ${QFACTOR} /Blend 1 /HSamples [1 1 1 1] /VSamples [1 1 1 1]>> >> setdistillerparams`,
+    "-f",
+    pdf,
+  ]);
 
-if (result.status !== 0 || !existsSync(TMP)) {
-  console.error(result.stderr || result.stdout || "");
-  throw new Error(`ghostscript failed (exit ${result.status})`);
-}
+  if (result.status !== 0 || !existsSync(tmp)) {
+    console.error(result.stderr || result.stdout || "");
+    throw new Error(`ghostscript failed (exit ${result.status})`);
+  }
 
-const pagesAfter = pageCount(TMP);
-if (pagesBefore !== pagesAfter) {
-  unlinkSync(TMP);
-  throw new Error(
-    `compression changed the page count (${pagesBefore} → ${pagesAfter}); refusing to ship it`,
-  );
-}
+  const pagesAfter = pageCount(tmp);
+  if (pagesBefore !== pagesAfter) {
+    unlinkSync(tmp);
+    throw new Error(
+      `compression changed the page count (${pagesBefore} → ${pagesAfter}); refusing to ship it`,
+    );
+  }
 
-const after = statSync(TMP).size;
-if (after >= before) {
-  unlinkSync(TMP);
+  const after = statSync(tmp).size;
+  if (after >= before) {
+    unlinkSync(tmp);
+    console.log(
+      `PDF already compressed: ${(before / MB).toFixed(1)}MB (ghostscript made it no smaller)`,
+    );
+    return;
+  }
+
+  renameSync(tmp, pdf);
+  if (alias) copyFileSync(pdf, alias);
   console.log(
-    `PDF already compressed: ${(before / MB).toFixed(1)}MB (ghostscript made it no smaller)`,
+    `PDF compressed: ${(before / MB).toFixed(2)}MB → ${(after / MB).toFixed(2)}MB` +
+      ` (-${((1 - after / before) * 100).toFixed(0)}%, ${pagesAfter} pages,` +
+      ` images ≤${DPI} DPI, QFactor ${QFACTOR}, 4:4:4,` +
+      ` ghostscript ${(version.stdout || "?").trim()})`,
   );
-  process.exit(0);
 }
 
-renameSync(TMP, PDF);
-copyFileSync(PDF, PDF_ALT);
-console.log(
-  `PDF compressed: ${(before / MB).toFixed(2)}MB → ${(after / MB).toFixed(2)}MB` +
-    ` (-${((1 - after / before) * 100).toFixed(0)}%, ${pagesAfter} pages,` +
-    ` images ≤${DPI} DPI, QFactor ${QFACTOR}, 4:4:4,` +
-    ` ghostscript ${(version.stdout || "?").trim()})`,
-);
+const pdfs = projectOutputs(REPO).filter((p) => p.pdf);
+for (const [i, p] of pdfs.entries()) compress(p.pdf, p.pdfAlias, i + 1);
