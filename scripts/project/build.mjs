@@ -59,9 +59,6 @@ export const MANIFEST = "project.json";
 /** The Workers that may front a non-public project; any other needs `"public": true`. */
 export const PRIVATE_WORKERS = new Set(["deck-gate", "dataroom-gate"]);
 
-/** The viewer tables the gate Workers serve themselves; no project may sit on one. */
-const ADMIN_PATHS = ["/deck/admin", "/dataroom/admin"];
-
 const JSX = /\.[jt]sx$/i;
 const PATH = /^\/(?:[a-z0-9][a-z0-9-]*\/)+$/;
 const PDF = /^\/(?:[a-z0-9][a-z0-9-]*\/)*[a-z0-9][a-z0-9-]*\.pdf$/;
@@ -105,7 +102,11 @@ export function listProjects(repo) {
   return names;
 }
 
-/** The path prefixes a Worker's wrangler.toml routes it, and whether it serves .private/out/<worker>. */
+/**
+ * The path prefixes a Worker's wrangler.toml routes it, whether it serves
+ * .private/out/<worker>, and the paths it keeps for itself, listed in an
+ * optional reserved.json beside its wrangler.toml.
+ */
 export function workerConfig(repo, worker) {
   const file = join(repo, SRC_DIR, "workers", worker, "wrangler.toml");
   if (!NAME.test(worker) || !existsSync(file))
@@ -117,7 +118,17 @@ export function workerConfig(repo, worker) {
   const assets = /^\[assets\][^[]*?^directory\s*=\s*"([^"]*)"/ms.exec(
     toml,
   )?.[1];
-  return { prefixes, servesProjects: assets === `../../../out/${worker}` };
+  const reservedFile = join(dirname(file), "reserved.json");
+  const reserved = existsSync(reservedFile)
+    ? readJson(reservedFile, "a Worker's reserved paths")
+    : [];
+  if (!Array.isArray(reserved) || reserved.some((p) => typeof p !== "string"))
+    throw new BuildError("a Worker's reserved paths are not a list of paths");
+  return {
+    prefixes,
+    servesProjects: assets === `../../../out/${worker}`,
+    reserved,
+  };
 }
 
 /** Reads and checks a project's manifest, including that its Worker can serve it. */
@@ -145,12 +156,12 @@ export function readManifest(repo, name) {
     throw new BuildError(
       "a project names a Worker that serves no project files",
     );
-  const onAdmin = (p) =>
-    ADMIN_PATHS.some(
-      (a) => p === a || p.startsWith(`${a}/`) || p === `${a}.pdf`,
+  const isReserved = (p) =>
+    worker.reserved.some(
+      (r) => p === r || p.startsWith(`${r}/`) || p === `${r}.pdf`,
     );
-  if (onAdmin(m.path) || (m.pdf && onAdmin(m.pdf)))
-    throw new BuildError("a project path is a Worker's own admin path");
+  if (isReserved(m.path) || (m.pdf && isReserved(m.pdf)))
+    throw new BuildError("a project path is reserved by its Worker");
   const routed = (p) => worker.prefixes.some((prefix) => p.startsWith(prefix));
   if (!routed(m.path) || (m.pdf && !routed(m.pdf)))
     throw new BuildError("a project path is not routed to its Worker");

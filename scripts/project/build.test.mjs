@@ -76,6 +76,7 @@ function fixture(projects) {
   const env = { SITE_CONTENT_KEY: generateKey() };
   const src = join(repo, ".private/src");
   put(src, "workers/deck-gate/wrangler.toml", GATE_TOML);
+  put(src, "workers/deck-gate/reserved.json", '["/deck/held"]\n');
   put(src, "workers/link/wrangler.toml", OPEN_TOML.replace(/open/g, "link"));
   put(src, "site/posthog.json", '{ "key": "phc_test" }\n');
   for (const [name, files] of Object.entries(projects)) {
@@ -413,8 +414,8 @@ test("a manifest is refused when its Worker cannot serve it as asked", () => {
       /must say "public": true/,
     ],
     [
-      { path: "/deck/admin/", worker: "deck-gate", build: "static" },
-      /own admin path/,
+      { path: "/deck/held/", worker: "deck-gate", build: "static" },
+      /reserved by its Worker/,
     ],
     [
       {
