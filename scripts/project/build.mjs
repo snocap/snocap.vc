@@ -20,9 +20,11 @@
 // .private/src/shared/, by relative path (../../shared/<file> from the
 // project's top), so the unsealed folder works when opened as is. HTML and
 // CSS refer relative to their own file, scripts relative to the project's
-// top, where their page is. The build copies each shared file a project uses
-// into that project's output under an opaque name and points the reference
-// there; any other reference out of the project folder fails the build.
+// top, where their page is, or to their own file. The build copies each
+// shared file a project uses into that project's output under an opaque name
+// and points the reference there. Any other reference out of the project
+// folder in HTML or CSS fails the build; other strings in scripts are left
+// alone.
 import { build as esbuild } from "esbuild";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -341,30 +343,59 @@ export function renderPage(html, { entryTag, pdf, tracking, posthogKey }) {
 
 const TEXT = /\.(?:html?|css|[cm]?js|[jt]sx?)$/i;
 const SCRIPT = /\.(?:[cm]?js|[jt]sx?)$/i;
-const UP_REF = /(?<=["'`(]\s*)(?:\.\/)?(?:\.\.\/)+[^"'`()\s?#]*/g;
+const SCRIPT_BODY = /(<script\b[^>]*>)([\s\S]*?)<\/script>/gi;
+const MARKUP_REF = /(?<=[\s"'`(=,])(?:\.\/)?(?:\.\.\/)+[^"'`()\s?#,<>]*/g;
+const STRING_REF = /(?<=["'`(]\s*)(?:\.\/)?(?:\.\.\/)+[^"'`()\s?#]*/g;
 
 /**
- * The references out of project `name` in file `rel` of it: a map from each
- * reference to the shared file it names, relative to .private/src/shared.
- * Fails on a reference to anything else outside the project folder, or to a
- * shared file that does not exist.
+ * Replaces each `../` reference in file `rel` with fn(ref, inScript): every
+ * one in HTML attributes and CSS, quoted ones in scripts and inline scripts.
+ */
+function mapRefs(rel, text, fn) {
+  const strings = (t) => t.replace(STRING_REF, (r) => fn(r, true));
+  const markup = (t) => t.replace(MARKUP_REF, (r) => fn(r, false));
+  if (SCRIPT.test(rel)) return strings(text);
+  if (!/\.html?$/i.test(rel)) return markup(text);
+  let out = "";
+  let last = 0;
+  for (const m of text.matchAll(SCRIPT_BODY)) {
+    const body = m.index + m[1].length;
+    out += markup(text.slice(last, body)) + strings(m[2]);
+    last = body + m[2].length;
+  }
+  return out + markup(text.slice(last));
+}
+
+/**
+ * The shared files project `name`'s file `rel` refers to: a map from each
+ * reference to { file, from }, `file` relative to .private/src/shared and
+ * `from` the folder, relative to the project's top, the reference is
+ * resolved from. Fails on a reference to a shared file that does not exist,
+ * and on one in HTML or CSS to anything else outside the project folder.
  */
 export function sharedRefs(repo, name, rel, text) {
   const top = `projects/${name}`;
-  const base = SCRIPT.test(rel) ? top : posix.dirname(`${top}/${rel}`);
+  const own = posix.dirname(`${top}/${rel}`);
+  const bases = SCRIPT.test(rel) ? [top, own] : [own];
   const refs = new Map();
-  for (const [ref] of text.matchAll(UP_REF)) {
-    const target = posix.normalize(posix.join(base, ref));
-    if (target.startsWith(`${top}/`) || target === top) continue;
-    if (!target.startsWith("shared/") || target.endsWith("/"))
+  mapRefs(rel, text, (ref, inScript) => {
+    for (const base of bases) {
+      const target = posix.normalize(posix.join(base, ref));
+      if (!target.startsWith("shared/") || target.endsWith("/")) continue;
+      const file = join(repo, SRC_DIR, target);
+      if (!existsSync(file) || !statSync(file).isFile())
+        throw new BuildError(
+          "a project refers to a shared file that does not exist",
+        );
+      const from = posix.relative(top, base) || ".";
+      refs.set(ref, { file: target.slice("shared/".length), from });
+      return ref;
+    }
+    const target = posix.normalize(posix.join(own, ref));
+    if (!inScript && target !== top && !target.startsWith(`${top}/`))
       throw new BuildError("a project refers to a file outside its folder");
-    const file = join(repo, SRC_DIR, target);
-    if (!existsSync(file) || !statSync(file).isFile())
-      throw new BuildError(
-        "a project refers to a shared file that does not exist",
-      );
-    refs.set(ref, target.slice("shared/".length));
-  }
+    return ref;
+  });
   return refs;
 }
 
@@ -373,12 +404,6 @@ function sharedName(repo, file) {
   const bytes = readFileSync(join(repo, SHARED_DIR, file));
   const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
   return `${hash}${posix.extname(file).toLowerCase()}`;
-}
-
-/** Replaces each quoted or url() reference in `refs` with its new value. */
-function rewriteRefs(text, refs) {
-  if (!refs.size) return text;
-  return text.replace(UP_REF, (ref) => refs.get(ref) ?? ref);
 }
 
 /** Empties `dir` except the output folders of other projects nested in it. */
@@ -438,12 +463,11 @@ export async function buildProject(repo, name) {
   /** File `rel`'s text with its shared references pointed at their output copies. */
   const withShared = (rel, text) => {
     const refs = sharedRefs(repo, name, rel, text);
-    const dir = SCRIPT.test(rel) ? "." : posix.dirname(rel);
-    for (const [ref, file] of refs) {
-      used.add(file);
-      refs.set(ref, posix.relative(dir, sharedName(repo, file)));
-    }
-    return rewriteRefs(text, refs);
+    for (const { file } of refs.values()) used.add(file);
+    return mapRefs(rel, text, (ref) => {
+      const r = refs.get(ref);
+      return r ? posix.relative(r.from, sharedName(repo, r.file)) : ref;
+    });
   };
   const html = withShared(
     "index.html",
@@ -465,7 +489,7 @@ export async function buildProject(repo, name) {
     bundled = await bundle(join(src, entry.path));
     const refs = new Map();
     for (const rel of sources)
-      for (const [ref, file] of sharedRefs(
+      for (const [ref, { file }] of sharedRefs(
         repo,
         name,
         rel,
@@ -474,7 +498,7 @@ export async function buildProject(repo, name) {
         used.add(file);
         refs.set(ref, sharedName(repo, file));
       }
-    bundled = rewriteRefs(bundled, refs);
+    bundled = mapRefs("deck.js", bundled, (ref) => refs.get(ref) ?? ref);
   }
 
   const out = join(repo, OUT_ROOT, m.worker, outputOf(m));

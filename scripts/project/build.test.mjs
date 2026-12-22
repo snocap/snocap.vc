@@ -281,12 +281,60 @@ test("a missing shared file or any other reference out of a project fails the bu
   ]) {
     const { repo, env, src } = sharedFixture();
     put(src, "projects/demo/more.html", `<img src="${ref}" />\n`);
+    await assert.rejects(buildProject(repo, "demo", { env }), BuildError, ref);
+    put(
+      src,
+      "projects/demo/more.html",
+      `<img srcset="a.png 1x, ${ref} 2x" src=${ref}>\n`,
+    );
     await assert.rejects(buildProject(repo, "demo", { env }), (e) => {
       assert.ok(e instanceof BuildError, ref);
       assert.ok(!/demo|missing|shared\/|wrangler/.test(e.message), e.message);
       return true;
     });
   }
+});
+
+test("srcset items and unquoted attributes that name shared files are rewritten too", async () => {
+  const { repo, env, src } = sharedFixture();
+  put(
+    src,
+    "projects/demo/more.html",
+    `<img srcset="../../shared/logo.png 1x, ../../shared/base.css 2x"><img src=../../shared/logo.png>\n`,
+  );
+  await buildProject(repo, "demo", { env });
+  const html = read(repo, "deck-gate/deck/demo/more.html");
+  assert.ok(!html.includes("shared/"), html);
+  assert.match(
+    html,
+    /^<img srcset="[0-9a-f]{16}\.png 1x, [0-9a-f]{16}\.css 2x"><img src=[0-9a-f]{16}\.png>\n$/,
+  );
+});
+
+test("a script's own ../ imports and strings build, wherever the script sits", async () => {
+  const staticFiles = {
+    "js/pages/a.js":
+      'import { x } from "../lib/x.js";\nfetch("../data.json");\n',
+    "js/lib/x.js": "export const x = 1;\n",
+    "dist/a.js":
+      'if(p.startsWith("../"))p=p.slice(3);import("../../../vendor/y.js");\n',
+    "docs/index.html":
+      '<script type=module src=../js/pages/a.js></script><script>if(u.startsWith("../"))go("../../../x")</script>\n',
+  };
+  const demo = { ...staticProject(), ...staticFiles };
+  const main = bundleProject();
+  main["main.jsx"] =
+    'import { Slide } from "./slides/one.jsx";\nimport { createRoot } from "react-dom/client";\ncreateRoot(document.getElementById("root")).render(<Slide />);\n';
+  main["slides/one.jsx"] =
+    'import { label } from "../lib/b.jsx";\nimport { n } from "../data.js";\nimport { u } from "../../../shared/u.js";\nexport const Slide = () => <p>{label + n + u}</p>;\n';
+  main["lib/b.jsx"] = 'export const label = "b";\n';
+  main["data.js"] = "export const n = 1;\n";
+  const { repo, env, src } = fixture({ main, demo });
+  put(src, "shared/u.js", 'export const u = "from shared";\n');
+  await buildAll(repo, { env });
+  assert.ok(read(repo, "deck-gate/deck/deck.js").includes("from shared"));
+  for (const [rel, text] of Object.entries(staticFiles))
+    assert.equal(read(repo, `deck-gate/deck/demo/${rel}`), text);
 });
 
 test("a project that ships the file at its PDF path is marked so nothing generates it", async () => {
