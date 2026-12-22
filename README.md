@@ -84,7 +84,10 @@ packages and other URLs, and files of the shared private folder
 project's top; scripts refer from the top or their own file, HTML and CSS
 from their own file). The build copies each shared file a project uses into
 that project's output under an opaque name. A missing one fails the build, and
-so does any other reference out of the project folder from HTML or CSS. Only the Workers in `PRIVATE_WORKERS` (`scripts/project/build.mjs`)
+so does any other reference out of the project folder from HTML or CSS. A
+`pdf` that names a file the project ships is served as is; otherwise the PDF
+is printed from the project's page, which must then be a `deck-stage` page,
+and the build fails when it is neither. Only the Workers in `PRIVATE_WORKERS` (`scripts/project/build.mjs`)
 front a project that does not say `"public": true`. Adding one is: drop in the folder, write `project.json`, seal,
 commit; the Worker's route table is generated from the manifests at build time.
 

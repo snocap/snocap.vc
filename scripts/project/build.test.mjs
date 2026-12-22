@@ -63,7 +63,7 @@ const BUNDLE_PAGE = `<!doctype html>
     <script src="chrome.js"></script>
   </head>
   <body>
-    <div id="root"></div>
+    <deck-stage id="root"></deck-stage>
     <script type="module" src="main.jsx"></script>
   </body>
 </html>
@@ -338,28 +338,61 @@ test("a script's own ../ imports and strings build, wherever the script sits", a
     assert.equal(read(repo, `deck-gate/deck/demo/${rel}`), text);
 });
 
-test("a project that ships the file at its PDF path is marked so nothing generates it", async () => {
-  const shipped = staticProject("/deck/demo/");
-  shipped["project.json"] = JSON.stringify({
+const withPdf = (pdf) => {
+  const p = staticProject("/deck/demo/");
+  p["project.json"] = JSON.stringify({
     path: "/deck/demo/",
     worker: "deck-gate",
     build: "static",
-    pdf: "/deck/demo.pdf",
+    pdf,
   });
-  shipped["demo.pdf"] = "%PDF shipped";
+  return p;
+};
+
+test("a project's pdf naming a file it ships is served as is, whatever its name", async () => {
+  const shipped = withPdf("/deck/demo/files/report.pdf");
+  shipped["files/report.pdf"] = "%PDF shipped";
   const { repo, env } = fixture({ main: bundleProject(), demo: shipped });
   await buildAll(repo, { env });
-  assert.deepEqual(routeTables(repo)["deck-gate"], [
+  const table = routeTables(repo)["deck-gate"];
+  assert.deepEqual(table, [
     { output: "deck", build: "bundle", folders: [], pdf: "/deck.pdf" },
     {
       output: "deck/demo",
       build: "static",
       folders: ["docs"],
-      pdf: "/deck/demo.pdf",
+      pdf: "/deck/demo/files/report.pdf",
       ownPdf: true,
     },
   ]);
-  assert.equal(read(repo, "deck-gate/deck/demo/demo.pdf"), "%PDF shipped");
+  assert.deepEqual(
+    projectRoutes(table).resolve("/deck/demo/files/report.pdf", ""),
+    {
+      kind: "asset",
+      path: "/deck/demo/files/report.pdf",
+    },
+  );
+  assert.deepEqual(projectRoutes(table).resolve("/deck.pdf", ""), {
+    kind: "asset",
+    path: "/deck/deck.pdf",
+  });
+  assert.equal(
+    read(repo, "deck-gate/deck/demo/files/report.pdf"),
+    "%PDF shipped",
+  );
+});
+
+test("a pdf with neither a file of that name nor a deck-stage page to print fails the build", () => {
+  for (const pdf of ["/deck/demo/report.pdf", "/deck/demo.pdf"]) {
+    const p = withPdf(pdf);
+    p["demo.pdf"] = "%PDF named after the folder, not the pdf";
+    const { repo } = fixture({ demo: p });
+    assert.throws(
+      () => routeTables(repo),
+      /pdf must name a PDF file in its folder, or the project must be a deck-stage page/,
+      pdf,
+    );
+  }
 });
 
 test("two projects claiming one path fail the build", () => {

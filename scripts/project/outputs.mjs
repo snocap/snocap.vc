@@ -3,8 +3,9 @@
 // goes. The deck pipeline scripts (images, PDF, budgets) run once per entry,
 // so a project nested in another's path is never judged as part of it.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, join, posix } from "node:path";
+import { dirname, join } from "node:path";
 import { OUT_ROOT, ROUTES_DIR } from "./build.mjs";
+import { pdfAsset } from "./resolve.mjs";
 
 /**
  * [{ dir, url, build, pdf?, ownPdf, nested }] for every project `worker`
@@ -18,14 +19,13 @@ export function projectOutputs(repo, worker = "deck-gate") {
   const table = JSON.parse(readFileSync(file, "utf8"));
   const root = join(repo, OUT_ROOT, worker);
   const dirOf = (output) => join(root, output);
-  return table.map(({ output, build, pdf, ownPdf }) => {
+  return table.map((entry) => {
+    const { output, build, pdf, ownPdf } = entry;
     return {
       dir: dirOf(output),
       url: `/${output}/`,
       build,
-      pdf: pdf
-        ? join(root, output, `${posix.basename(output)}.pdf`)
-        : undefined,
+      pdf: pdf ? join(root, pdfAsset(entry)) : undefined,
       ownPdf: ownPdf === true,
       nested: table
         .filter((o) => o.output.startsWith(`${output}/`))

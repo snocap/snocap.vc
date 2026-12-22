@@ -6,7 +6,7 @@
 // folder.
 
 /**
- * @typedef {{ output: string, pdf?: string, folders?: string[], version?: string }} RouteEntry
+ * @typedef {{ output: string, pdf?: string, ownPdf?: boolean, folders?: string[], version?: string }} RouteEntry
  * @typedef {{ kind: "redirect", location: string }
  *   | { kind: "asset", path: string }
  *   | { kind: "not-found" }} Route
@@ -38,8 +38,13 @@ export function normalizePath(pathname) {
   return decoded;
 }
 
-/** The PDF file a project's output holds for its manifest `pdf`. */
-export const pdfAsset = (output) => `/${output}/${output.split("/").pop()}.pdf`;
+/**
+ * The PDF file a project's output holds for its manifest `pdf`: that very
+ * file when the project ships it, else the one generated for it.
+ * @param {RouteEntry} entry
+ */
+export const pdfAsset = ({ output, pdf, ownPdf }) =>
+  ownPdf ? pdf : `/${output}/${output.split("/").pop()}.pdf`;
 
 /**
  * Routing for one route table.
@@ -50,10 +55,11 @@ export function projectRoutes(table) {
   const redirects = new Map();
   /** @type {Map<string, string>} */
   const pdfs = new Map();
-  for (const { output, pdf, folders = [] } of table) {
+  for (const entry of table) {
+    const { output, pdf, folders = [] } = entry;
     for (const dir of [output, ...folders.map((f) => `${output}/${f}`)])
       redirects.set(`/${dir}`, `/${dir}/`);
-    if (pdf) pdfs.set(pdf, pdfAsset(output));
+    if (pdf) pdfs.set(pdf, pdfAsset(entry));
   }
 
   /**

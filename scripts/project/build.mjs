@@ -177,11 +177,32 @@ export function readManifest(repo, name) {
 export const outputOf = (m) => m.path.slice(1, -1);
 
 /** Every path a Worker serves for one project by exact match. */
-export function claimedPaths(m) {
+export function claimedPaths(m, ownPdf = false) {
   const output = outputOf(m);
   const paths = [`/${output}`, `/${output}/`];
-  if (m.pdf) paths.push(m.pdf, pdfAsset(output));
+  if (m.pdf) paths.push(m.pdf, pdfAsset({ output, pdf: m.pdf, ownPdf }));
   return paths;
+}
+
+/**
+ * Whether project `name` ships the file its manifest `pdf` names, served as
+ * is. Otherwise the PDF is printed from its deck-stage page, so a project
+ * with neither fails the build.
+ */
+function shipsPdf(repo, name, m) {
+  const top = `/${outputOf(m)}/`;
+  const src = join(repo, PROJECTS_DIR, name);
+  if (m.pdf.startsWith(top) && existsSync(join(src, m.pdf.slice(top.length))))
+    return true;
+  const stage = walkFiles(src).some(
+    (f) =>
+      TEXT.test(f) && readFileSync(join(src, f), "utf8").includes("deck-stage"),
+  );
+  if (!stage)
+    throw new BuildError(
+      "a project's pdf must name a PDF file in its folder, or the project must be a deck-stage page to print it from",
+    );
+  return false;
 }
 
 /**
@@ -209,15 +230,16 @@ export function committedVersions(repo, env = process.env) {
  * { worker: [{ output, build, folders, version?, pdf?, ownPdf? }] }, sorted.
  * `folders` lists the subfolders holding an index.html, served at their
  * folder URL. `version` is the project's version, from `versions`.
- * `ownPdf` means the project ships its own file where the gate serves
- * its PDF, so none is generated. Fails when two projects claim one path.
+ * `ownPdf` means the project ships the file its `pdf` names, served as is,
+ * so none is generated. Fails when two projects claim one path.
  */
 export function routeTables(repo, versions = () => undefined) {
   const owner = new Set();
   const tables = {};
   for (const name of listProjects(repo)) {
     const m = readManifest(repo, name);
-    for (const p of new Set(claimedPaths(m))) {
+    const ownPdf = m.pdf !== undefined && shipsPdf(repo, name, m);
+    for (const p of new Set(claimedPaths(m, ownPdf))) {
       if (owner.has(p)) throw new BuildError("two projects claim one path");
       owner.add(p);
     }
@@ -229,11 +251,8 @@ export function routeTables(repo, versions = () => undefined) {
     const entry = { output, build: m.build, folders };
     const version = versions(name);
     if (version) entry.version = version;
-    if (m.pdf) {
-      entry.pdf = m.pdf;
-      const own = `${output.split("/").pop()}.pdf`;
-      if (existsSync(join(repo, PROJECTS_DIR, name, own))) entry.ownPdf = true;
-    }
+    if (m.pdf) entry.pdf = m.pdf;
+    if (ownPdf) entry.ownPdf = true;
     (tables[m.worker] ??= []).push(entry);
   }
   for (const t of Object.values(tables))
