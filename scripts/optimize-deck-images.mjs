@@ -1,7 +1,8 @@
 /**
- * Optimize deck images in .private/out/deck-gate/ after `npm run project -- build`, before PDF generation.
+ * Optimize project images in .private/out/deck-gate/ after `npm run project -- build`, before PDF generation.
  *
- * Runs on .private/out/deck-gate/deck/ only — .private/src/projects/ (the unsealed vault) is the source and holds
+ * Runs once per built project (scripts/project/outputs.mjs), each on its own
+ * output folder without the projects nested inside it, and on .private/out only — .private/src/projects/ (the unsealed vault) is the source and holds
  * the pristine full-res assets, so every optimization here is repeatable and
  * never degrades the source. Nothing in .private/src is touched.
  *
@@ -41,11 +42,9 @@ import {
 } from "node:fs";
 import { join, extname, relative, basename } from "node:path";
 import { fileURLToPath } from "node:url";
-import { OUT_ROOT } from "./project/build.mjs";
+import { projectOutputs, walkOwn } from "./project/outputs.mjs";
 
-const OUT_DIR = `${OUT_ROOT}/deck-gate`;
-
-const DECK_DIR = fileURLToPath(new URL(`../${OUT_DIR}/deck`, import.meta.url));
+const REPO = fileURLToPath(new URL("..", import.meta.url));
 
 // The deck stage is 1920x1080. Anything wider is invisible detail.
 const MAX_DIM = 1920;
@@ -69,16 +68,6 @@ const TEXT_RE = /\.(html|css|js|jsx|mjs|json|svg|txt)$/i;
 // Any asset reference in the deck's own markup/scripts, e.g.
 // "assets/0123456789abcdef.png" or url('assets/fedcba9876543210.png').
 const REFERENCE_RE = /assets\/[\w./-]+\.(?:png|jpe?g|webp)/gi;
-
-function walk(dir, test) {
-  const files = [];
-  for (const e of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, e.name);
-    if (e.isDirectory()) files.push(...walk(full, test));
-    else if (test.test(e.name)) files.push(full);
-  }
-  return files;
-}
 
 /** Alpha that is fully opaque everywhere carries no information — drop it. */
 async function alphaIsUsed(file, meta) {
@@ -194,79 +183,88 @@ async function encode(file, allowRename) {
   return { ext: ".jpg", why: "photographic, opaque", data: await jpeg() };
 }
 
-const textFiles = walk(DECK_DIR, TEXT_RE);
-const text = new Map(textFiles.map((f) => [f, readFileSync(f, "utf8")]));
-const referenced = new Set();
-for (const body of text.values()) {
-  for (const m of body.matchAll(REFERENCE_RE)) referenced.add(m[0]);
-}
-
-function rewriteReferences(fromRel, toRel) {
-  for (const [file, body] of text) {
-    if (!body.includes(fromRel)) continue;
-    text.set(file, body.split(fromRel).join(toRel));
-  }
-}
-
-let totalBefore = 0;
-let totalAfter = 0;
-const changed = [];
-
-for (const file of walk(DECK_DIR, IMAGE_RE)) {
-  const before = statSync(file).size;
-  if (before < MIN_SIZE) continue;
-
-  const rel = relative(DECK_DIR, file);
-  // A rename is only safe when every reference to the file is visible here: it
-  // must appear verbatim inside .private/out/deck-gate/deck, and nothing outside the deck may
-  // deep-link it.
-  const allowRename = referenced.has(rel) && !EXTERNALLY_LINKED.has(rel);
-  const { ext, why, data } = await encode(file, allowRename);
-  const renaming = ext !== extname(file).toLowerCase();
-  if (data.length >= before) continue;
-
-  const dest = renaming ? file.slice(0, -extname(file).length) + ext : file;
-  writeFileSync(dest, data);
-  if (dest !== file) {
-    unlinkSync(file);
-    rewriteReferences(rel, relative(DECK_DIR, dest));
+async function optimize(DECK_DIR, skip) {
+  const textFiles = walkOwn(DECK_DIR, TEXT_RE, skip);
+  const text = new Map(textFiles.map((f) => [f, readFileSync(f, "utf8")]));
+  const referenced = new Set();
+  for (const body of text.values()) {
+    for (const m of body.matchAll(REFERENCE_RE)) referenced.add(m[0]);
   }
 
-  totalBefore += before;
-  totalAfter += data.length;
-  changed.push({ rel, to: basename(dest), before, after: data.length, why });
-}
-
-for (const [file, body] of text) writeFileSync(file, body);
-
-// Integrity gate: nothing may reference an asset that is not on disk.
-const missing = [];
-for (const [file, body] of text) {
-  for (const m of body.matchAll(REFERENCE_RE)) {
-    try {
-      statSync(join(DECK_DIR, m[0]));
-    } catch {
-      missing.push(`${relative(DECK_DIR, file)} -> ${m[0]}`);
+  function rewriteReferences(fromRel, toRel) {
+    for (const [file, body] of text) {
+      if (!body.includes(fromRel)) continue;
+      text.set(file, body.split(fromRel).join(toRel));
     }
   }
-}
-if (missing.length > 0) {
-  console.error("optimize-deck: broken asset references after rewrite:");
-  for (const m of missing) console.error(`  ✗ ${m}`);
-  process.exit(1);
-}
 
-if (changed.length === 0) {
-  console.log("all deck images already optimized");
-} else {
-  changed.sort((a, b) => b.before - b.after - (a.before - a.after));
-  for (const c of changed.slice(0, 10)) {
+  let totalBefore = 0;
+  let totalAfter = 0;
+  const changed = [];
+
+  for (const file of walkOwn(DECK_DIR, IMAGE_RE, skip)) {
+    const before = statSync(file).size;
+    if (before < MIN_SIZE) continue;
+
+    const rel = relative(DECK_DIR, file);
+    // A rename is only safe when every reference to the file is visible here: it
+    // must appear verbatim inside .private/out/deck-gate/deck, and nothing outside the deck may
+    // deep-link it.
+    const allowRename = referenced.has(rel) && !EXTERNALLY_LINKED.has(rel);
+    const { ext, why, data } = await encode(file, allowRename);
+    const renaming = ext !== extname(file).toLowerCase();
+    if (data.length >= before) continue;
+
+    const dest = renaming ? file.slice(0, -extname(file).length) + ext : file;
+    writeFileSync(dest, data);
+    if (dest !== file) {
+      unlinkSync(file);
+      rewriteReferences(rel, relative(DECK_DIR, dest));
+    }
+
+    totalBefore += before;
+    totalAfter += data.length;
+    changed.push({ rel, to: basename(dest), before, after: data.length, why });
+  }
+
+  for (const [file, body] of text) writeFileSync(file, body);
+
+  // Integrity gate: nothing may reference an asset that is not on disk.
+  const missing = [];
+  for (const [file, body] of text) {
+    for (const m of body.matchAll(REFERENCE_RE)) {
+      try {
+        statSync(join(DECK_DIR, m[0]));
+      } catch {
+        missing.push(`${relative(DECK_DIR, file)} -> ${m[0]}`);
+      }
+    }
+  }
+  if (missing.length > 0) {
+    console.error("optimize-deck: broken asset references after rewrite:");
+    for (const m of missing) console.error(`  ✗ ${m}`);
+    return false;
+  }
+
+  if (changed.length === 0) {
+    console.log("all deck images already optimized");
+  } else {
+    changed.sort((a, b) => b.before - b.after - (a.before - a.after));
+    for (const c of changed.slice(0, 10)) {
+      console.log(
+        `  ${c.rel} → ${c.to}  ${(c.before / 1024).toFixed(0)}KB → ${(c.after / 1024).toFixed(0)}KB  (${c.why})`,
+      );
+    }
+    const saved = ((1 - totalAfter / totalBefore) * 100).toFixed(0);
     console.log(
-      `  ${c.rel} → ${c.to}  ${(c.before / 1024).toFixed(0)}KB → ${(c.after / 1024).toFixed(0)}KB  (${c.why})`,
+      `optimized ${changed.length} images: ${(totalBefore / 1048576).toFixed(1)}MB → ${(totalAfter / 1048576).toFixed(1)}MB (-${saved}%)`,
     );
   }
-  const saved = ((1 - totalAfter / totalBefore) * 100).toFixed(0);
-  console.log(
-    `optimized ${changed.length} images: ${(totalBefore / 1048576).toFixed(1)}MB → ${(totalAfter / 1048576).toFixed(1)}MB (-${saved}%)`,
-  );
+  return true;
 }
+
+let ok = true;
+for (const p of projectOutputs(REPO)) {
+  if (!(await optimize(p.dir, p.nested))) ok = false;
+}
+if (!ok) process.exit(1);

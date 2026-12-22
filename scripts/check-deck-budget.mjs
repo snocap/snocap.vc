@@ -7,7 +7,9 @@
  * pipeline, and nothing about a deck edit would make a regression obvious, so
  * the budgets are asserted here instead of being remembered.
  *
- * Four budgets, all measured on .private/out/deck-gate/ after `npm run pdf`:
+ * Four budgets, measured per built project (scripts/project/outputs.mjs) in
+ * .private/out/deck-gate/ after `npm run pdf`, each without the projects
+ * nested inside it:
  *
  *   PDF            the artifact that gets emailed and put in the data room
  *   single asset   one image should never dominate a page load
@@ -31,13 +33,11 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { OUT_ROOT } from "./project/build.mjs";
-
-const OUT_DIR = `${OUT_ROOT}/deck-gate`;
+import { projectOutputs, walkOwn } from "./project/outputs.mjs";
 import { resolvePath } from "./project/serve.mjs";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
-const DIST = join(REPO, OUT_DIR);
-const DECK = join(DIST, "deck");
+const DIST = join(REPO, OUT_ROOT, "deck-gate");
 const MB = 1048576;
 
 const budgets = {
@@ -59,16 +59,6 @@ const REFERENCE_RE = /assets\/[\w./-]+\.(?:png|jpe?g|webp|gif|svg)/gi;
 // the live deck plus every generated PDF silently rendered in fallback type.
 const CSS_URL_RE = /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi;
 
-function walk(dir, test) {
-  const files = [];
-  for (const e of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, e.name);
-    if (e.isDirectory()) files.push(...walk(full, test));
-    else if (test.test(e.name)) files.push(full);
-  }
-  return files;
-}
-
 const warnPct = Number(process.env.DECK_BUDGET_WARN_PCT || 90);
 
 const failures = [];
@@ -86,95 +76,106 @@ function check(label, actual, budget, detail = "") {
   else if (near) warnings.push(line);
 }
 
-// 1. The PDF. Both copies generate-pdf.mjs writes have to be the compressed one.
-const pdfPaths = [join(DECK, "deck.pdf"), join(DIST, "deck.pdf")];
-const pdfSizes = pdfPaths.map((p) => {
-  try {
-    return statSync(p).size;
-  } catch {
-    return null;
-  }
-});
-if (pdfSizes.some((s) => s === null)) {
-  failures.push(
-    `✗ deck.pdf missing at ${pdfPaths
-      .filter((_, i) => pdfSizes[i] === null)
-      .map((p) => relative(DIST, p))
-      .join(", ")} — did generate-pdf.mjs skip (no Chrome)?`,
-  );
-} else {
-  if (pdfSizes[0] !== pdfSizes[1]) {
-    failures.push(
-      `✗ .private/out/deck-gate/deck/deck.pdf (${pdfSizes[0]}B) and .private/out/deck-gate/deck.pdf (${pdfSizes[1]}B) differ — one copy missed the compression step`,
-    );
-  }
-  check("deck.pdf", Math.max(...pdfSizes), budgets.pdf);
-}
-
-// 2/4. Per-asset and total image weight.
-const images = walk(DECK, IMAGE_RE);
-const totalImages = images.reduce((a, f) => a + statSync(f).size, 0);
-const oversized = images
-  .map((f) => ({ f, size: statSync(f).size }))
-  .filter((i) => i.size > budgets.asset)
-  .sort((a, b) => b.size - a.size);
-if (oversized.length > 0) {
-  failures.push(
-    `✗ ${oversized.length} asset(s) over the ${(budgets.asset / MB).toFixed(2)}MB per-file budget:`,
-  );
-  for (const { f, size } of oversized.slice(0, 10)) {
-    failures.push(`    ${(size / MB).toFixed(2)}MB  ${relative(DECK, f)}`);
-  }
-}
-check("deck images", totalImages, budgets.images, ` (${images.length} files)`);
-
-// 3. What loading /deck/ actually pulls down: the assets its own markup and
-// scripts name, plus the markup and scripts themselves.
-const textFiles = walk(DECK, TEXT_RE);
-const referenced = new Set();
-for (const f of textFiles) {
-  for (const m of readFileSync(f, "utf8").matchAll(REFERENCE_RE)) {
-    referenced.add(m[0]);
-  }
-}
-let pageLoad = textFiles.reduce((a, f) => a + statSync(f).size, 0);
-for (const rel of referenced) {
-  try {
-    pageLoad += statSync(join(DECK, rel)).size;
-  } catch {
-    failures.push(
-      `✗ .private/out/deck-gate/deck references a missing asset: ${rel}`,
-    );
-  }
-}
-
-// Every url() in the deck's CSS must resolve, fonts included. Site-absolute
-// targets resolve the way `npm run project -- serve` serves them, relative ones against the stylesheet's own
-// directory — the same way a browser resolves them.
-
-for (const css of textFiles.filter((f) => f.endsWith(".css"))) {
-  for (const [, , target] of readFileSync(css, "utf8").matchAll(CSS_URL_RE)) {
-    if (/^(?:data:|https?:|\/\/|#)/i.test(target)) continue;
-    const clean = target.split(/[?#]/)[0];
-    if (!clean) continue;
-    const resolved = clean.startsWith("/")
-      ? (resolvePath(REPO, clean) ?? join(DIST, clean))
-      : join(dirname(css), clean);
-    try {
-      pageLoad += statSync(resolved).size;
-    } catch {
+const projects = projectOutputs(REPO);
+if (projects.length === 0) failures.push("✗ no built project to check");
+for (const [i, project] of projects.entries()) {
+  const label = `project ${i + 1}`;
+  const DECK = project.dir;
+  // 1. The PDF. Both copies generate-pdf.mjs writes have to be the compressed one.
+  if (project.pdf) {
+    const pdfPaths = [project.pdf, project.pdfAlias ?? project.pdf];
+    const pdfSizes = pdfPaths.map((p) => {
+      try {
+        return statSync(p).size;
+      } catch {
+        return null;
+      }
+    });
+    if (pdfSizes.some((s) => s === null)) {
       failures.push(
-        `✗ ${relative(DIST, css)} references a missing file: ${clean}`,
+        `✗ ${label} PDF missing at ${pdfPaths
+          .filter((_, i) => pdfSizes[i] === null)
+          .map((p) => relative(DIST, p))
+          .join(", ")} — did generate-pdf.mjs skip (no Chrome)?`,
       );
+    } else {
+      if (pdfSizes[0] !== pdfSizes[1]) {
+        failures.push(
+          `✗ ${label}'s two PDF copies (${pdfSizes[0]}B, ${pdfSizes[1]}B) differ — one copy missed the compression step`,
+        );
+      }
+      check(`${label} PDF`, Math.max(...pdfSizes), budgets.pdf);
     }
   }
+
+  // 2/4. Per-asset and total image weight.
+  const images = walkOwn(DECK, IMAGE_RE, project.nested);
+  const totalImages = images.reduce((a, f) => a + statSync(f).size, 0);
+  const oversized = images
+    .map((f) => ({ f, size: statSync(f).size }))
+    .filter((i) => i.size > budgets.asset)
+    .sort((a, b) => b.size - a.size);
+  if (oversized.length > 0) {
+    failures.push(
+      `✗ ${oversized.length} asset(s) over the ${(budgets.asset / MB).toFixed(2)}MB per-file budget:`,
+    );
+    for (const { f, size } of oversized.slice(0, 10)) {
+      failures.push(`    ${(size / MB).toFixed(2)}MB  ${relative(DECK, f)}`);
+    }
+  }
+  check(
+    `${label} images`,
+    totalImages,
+    budgets.images,
+    ` (${images.length} files)`,
+  );
+
+  // 3. What loading /deck/ actually pulls down: the assets its own markup and
+  // scripts name, plus the markup and scripts themselves.
+  const textFiles = walkOwn(DECK, TEXT_RE, project.nested);
+  const referenced = new Set();
+  for (const f of textFiles) {
+    for (const m of readFileSync(f, "utf8").matchAll(REFERENCE_RE)) {
+      referenced.add(m[0]);
+    }
+  }
+  let pageLoad = textFiles.reduce((a, f) => a + statSync(f).size, 0);
+  for (const rel of referenced) {
+    try {
+      pageLoad += statSync(join(DECK, rel)).size;
+    } catch {
+      failures.push(`✗ ${label} references a missing asset: ${rel}`);
+    }
+  }
+
+  // Every url() in the deck's CSS must resolve, fonts included. Site-absolute
+  // targets resolve the way `npm run project -- serve` serves them, relative ones against the stylesheet's own
+  // directory — the same way a browser resolves them.
+
+  for (const css of textFiles.filter((f) => f.endsWith(".css"))) {
+    for (const [, , target] of readFileSync(css, "utf8").matchAll(CSS_URL_RE)) {
+      if (/^(?:data:|https?:|\/\/|#)/i.test(target)) continue;
+      const clean = target.split(/[?#]/)[0];
+      if (!clean) continue;
+      const resolved = clean.startsWith("/")
+        ? (resolvePath(REPO, clean) ?? join(DIST, clean))
+        : join(dirname(css), clean);
+      try {
+        pageLoad += statSync(resolved).size;
+      } catch {
+        failures.push(
+          `✗ ${relative(DIST, css)} references a missing file: ${clean}`,
+        );
+      }
+    }
+  }
+  check(
+    `${label} page load`,
+    pageLoad,
+    budgets.pageLoad,
+    ` (${referenced.size} assets)`,
+  );
 }
-check(
-  "deck page load",
-  pageLoad,
-  budgets.pageLoad,
-  ` (${referenced.size} assets)`,
-);
 
 for (const line of report) console.log(line);
 

@@ -1,0 +1,44 @@
+// The built projects of one Worker, from its route table: where each project's
+// output is, which other projects' output sits inside it, and where its PDF
+// goes. The deck pipeline scripts (images, PDF, budgets) run once per entry,
+// so a project nested in another's path is never judged as part of it.
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join, posix } from "node:path";
+import { OUT_ROOT, ROUTES_DIR } from "./build.mjs";
+
+/**
+ * [{ dir, url, pdf?, pdfAlias?, nested }] for every project `worker` fronts:
+ * `pdf` is the file the PDF is written to, `pdfAlias` the manifest's PDF path
+ * when it is a second file, `nested` the output dirs of projects inside `dir`.
+ */
+export function projectOutputs(repo, worker = "deck-gate") {
+  const file = join(repo, ROUTES_DIR, `${worker}.json`);
+  if (!existsSync(file)) return [];
+  const table = JSON.parse(readFileSync(file, "utf8"));
+  const root = join(repo, OUT_ROOT, worker);
+  const dirOf = (output) => join(root, output);
+  return table.map(({ output, pdf }) => {
+    const own = `/${output}/${posix.basename(output)}.pdf`;
+    return {
+      dir: dirOf(output),
+      url: `/${output}/`,
+      pdf: pdf ? join(root, own) : undefined,
+      pdfAlias: pdf && pdf !== own ? join(root, pdf) : undefined,
+      nested: table
+        .filter((o) => o.output.startsWith(`${output}/`))
+        .map((o) => dirOf(o.output)),
+    };
+  });
+}
+
+/** Files under `dir` whose name matches `test`, leaving out the `skip` dirs. */
+export function walkOwn(dir, test, skip = []) {
+  const files = [];
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, e.name);
+    if (e.isDirectory()) {
+      if (!skip.includes(full)) files.push(...walkOwn(full, test, skip));
+    } else if (test.test(e.name)) files.push(full);
+  }
+  return files;
+}
