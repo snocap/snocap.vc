@@ -7,12 +7,12 @@
 //     "pdf": "/x.pdf", "tracking": "<id>", "public": true }
 //
 // `path` is where it is served and `worker` the Worker that fronts it; pdf,
-// tracking and public are optional. `static` copies the folder as is;
-// `bundle` bundles the one <script type="module" src> entry of its index.html
-// and copies the page's own scripts and stylesheets. Either way, images get
-// keyed opaque names (assets/<id>.<ext>) and every reference to them is
-// rewritten, a tracked project gets the PostHog key and its id, and the result
-// goes to .private/out/<worker>/<path>/, the Worker's static assets. Every
+// tracking and public are optional. `static` copies the folder verbatim,
+// minus project.json; `bundle` makes the same copy minus its JSX sources,
+// plus the bundle of the one <script type="module" src> entry of its
+// index.html. Files keep their own names and folders, a tracked project gets
+// the PostHog key and its id, and the result goes to
+// .private/out/<worker>/<path>/, the Worker's static assets. Every
 // build also writes each Worker's route table. Messages are counts only,
 // never a name, path or content.
 import { build as esbuild } from "esbuild";
@@ -26,10 +26,8 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, extname, join, posix } from "node:path";
-import { fileId } from "../vault/envelope.mjs";
+import { dirname, join, posix } from "node:path";
 import { PRIVATE_DIR, SRC_DIR } from "../vault/layout.mjs";
-import { keyringFromEnv } from "../vault/vault.mjs";
 import { posthogSnippet } from "./page.mjs";
 
 const TOOL_MODULES = fileURLToPath(
@@ -45,8 +43,7 @@ export const MANIFEST = "project.json";
 /** The Workers that may front a non-public project; any other needs `"public": true`. */
 export const PRIVATE_WORKERS = new Set(["deck-gate", "dataroom-gate"]);
 
-const IMAGE = /\.(png|jpe?g|webp|avif|gif|svg)$/i;
-const TEXT = /\.(html?|css|m?js|json|txt|xml|webmanifest)$/i;
+const JSX = /\.[jt]sx$/i;
 const PATH = /^\/(?:[a-z0-9][a-z0-9-]*\/)+$/;
 const PDF = /^\/[a-z0-9][a-z0-9/-]*\.pdf$/;
 const TRACKING = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
@@ -219,39 +216,6 @@ export function pageParts(html) {
   return { entry: entries[0], files: [...new Set(files)] };
 }
 
-/** Maps every image in a project to its output name, assets/<keyed id>.<ext>. */
-export function imageNames(files, name, derived) {
-  const names = new Map();
-  for (const rel of files) {
-    if (IMAGE.test(rel))
-      names.set(
-        rel,
-        `assets/${fileId(derived, `projects/${name}/${rel}`)}${extname(rel).toLowerCase()}`,
-      );
-  }
-  return names;
-}
-
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-/**
- * Replaces each reference to a project image (its path relative to the
- * project folder, optionally with "./") with its output name, and records the
- * images referenced in `used`.
- */
-export function rewriteImages(text, names, used) {
-  if (names.size === 0) return text;
-  const paths = [...names.keys()].sort((a, b) => b.length - a.length);
-  const re = new RegExp(
-    `(?<![\\w./-])(?:\\./)?(${paths.map(escapeRe).join("|")})(?![\\w./-])`,
-    "g",
-  );
-  return text.replace(re, (_, p) => {
-    used.add(p);
-    return names.get(p);
-  });
-}
-
 const escapeAttr = (s) =>
   String(s).replace(
     /[&<>"']/g,
@@ -346,8 +310,7 @@ async function bundle(entry) {
 }
 
 /** Builds project `name` into .private/out/<worker>/<path>/. */
-export async function buildProject(repo, name, { env = process.env } = {}) {
-  const ring = keyringFromEnv(env);
+export async function buildProject(repo, name) {
   const m = readManifest(repo, name);
   const src = join(repo, PROJECTS_DIR, name);
   const all = walkFiles(src).filter((f) => f !== MANIFEST);
@@ -362,37 +325,21 @@ export async function buildProject(repo, name, { env = process.env } = {}) {
     if (typeof posthogKey !== "string" || !posthogKey)
       throw new BuildError("site settings have no analytics key");
   }
-  const names = imageNames(all, name, ring.primary);
-  const used = new Set();
-  const outputs = new Map(); // rel -> text, for files written after image rewriting
   const html = readFileSync(join(src, "index.html"), "utf8");
   let entryTag;
-  let copies;
+  let bundled;
+  let copies = all.filter((f) => f !== "index.html");
   if (m.build === "bundle") {
     const { entry, files } = pageParts(html);
     entryTag = entry.tag;
-    outputs.set("deck.js", await bundle(join(src, entry.path)));
-    copies = files;
     for (const rel of files)
       if (!all.includes(rel))
         throw new BuildError(
           "index.html loads a file its project does not have",
         );
-  } else {
-    copies = all.filter((f) => f !== "index.html" && !IMAGE.test(f));
+    bundled = await bundle(join(src, entry.path));
+    copies = copies.filter((f) => f !== entry.path && !JSX.test(f));
   }
-  for (const rel of copies) {
-    if (TEXT.test(rel)) outputs.set(rel, readFileSync(join(src, rel), "utf8"));
-  }
-  outputs.set(
-    "index.html",
-    renderPage(html, {
-      entryTag,
-      pdf: m.pdf,
-      tracking: m.tracking,
-      posthogKey,
-    }),
-  );
 
   const out = join(repo, OUT_ROOT, m.worker, outputOf(m));
   const nested = new Set(
@@ -408,30 +355,29 @@ export async function buildProject(repo, name, { env = process.env } = {}) {
     mkdirSync(dirname(join(out, rel)), { recursive: true });
     write(join(out, rel));
   };
-  for (const [rel, text] of outputs) {
-    const rewritten = rewriteImages(text, names, used);
-    put(rel, (p) => writeFileSync(p, rewritten));
-  }
-  for (const rel of copies)
-    if (!TEXT.test(rel)) put(rel, (p) => copyFileSync(join(src, rel), p));
+  for (const rel of copies) put(rel, (p) => copyFileSync(join(src, rel), p));
+  if (bundled !== undefined) put("deck.js", (p) => writeFileSync(p, bundled));
   if (m.tracking) copyFileSync(TRACKER, join(out, "deck-tracker.js"));
-  // A static project keeps every image; a bundle only the ones it references.
-  const images = m.build === "static" ? [...names.keys()] : [...used];
-  for (const rel of images)
-    put(names.get(rel), (p) => copyFileSync(join(src, rel), p));
-  return { images: images.length, worker: m.worker };
+  const page = renderPage(html, {
+    entryTag,
+    pdf: m.pdf,
+    tracking: m.tracking,
+    posthogKey,
+  });
+  put("index.html", (p) => writeFileSync(p, page));
+  return { files: copies.length + 1, worker: m.worker };
 }
 
 /** Builds every project, or every project fronted by `worker`, and the route tables. */
-export async function buildAll(repo, { worker, env = process.env } = {}) {
+export async function buildAll(repo, { worker } = {}) {
   writeRoutes(repo);
   let projects = 0;
-  let images = 0;
+  let files = 0;
   for (const name of listProjects(repo)) {
     if (worker && readManifest(repo, name).worker !== worker) continue;
-    const r = await buildProject(repo, name, { env });
+    const r = await buildProject(repo, name);
     projects++;
-    images += r.images;
+    files += r.files;
   }
-  return { projects, images };
+  return { projects, files };
 }

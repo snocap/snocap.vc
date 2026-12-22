@@ -38,12 +38,10 @@ async function build(name, worker) {
   if (name) {
     writeRoutes(repo);
     const r = await buildProject(repo, name);
-    console.log(`project: built 1 project, ${r.images} image(s)`);
+    console.log(`project: built 1 project, ${r.files} file(s)`);
   } else {
     const r = await buildAll(repo, { worker });
-    console.log(
-      `project: built ${r.projects} project(s), ${r.images} image(s)`,
-    );
+    console.log(`project: built ${r.projects} project(s), ${r.files} file(s)`);
   }
 }
 
