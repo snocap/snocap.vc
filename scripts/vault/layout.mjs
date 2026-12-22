@@ -2,6 +2,7 @@
 //
 //   .private/src/projects/<name>/<path>    -> vault/projects/<project id>/<id>.enc
 //   .private/src/workers/<gate dir>/<path> -> vault/gates/<gate>/<id>.enc
+//   .private/src/shared/<path>             -> vault/shared/<id>.enc
 //   .private/src/site/<path>               -> vault/site/<id>.enc
 //   .private/src/ops/<path>                -> vault/ops/<id>.enc
 //
@@ -52,6 +53,9 @@ const SKIP_FILES = new Set([".DS_Store", MARKER]);
 
 const NAME = /^[a-z0-9][a-z0-9-]*$/;
 
+/** Folders of .private/src sealed flat into vault/<folder>/. */
+const FLAT = new Set(["shared", "site", "ops"]);
+
 /** True for a tool cache; `path` is relative to .private/src. */
 export function skipDir(path) {
   const parts = path.split("/");
@@ -85,7 +89,7 @@ export function route(path, derived) {
   if (top === "workers" && Object.hasOwn(GATES, name ?? "") && rest.length > 0) {
     return { kind: "file", dir: `${VAULT_DIR}/gates/${GATES[name]}` };
   }
-  if ((top === "site" || top === "ops") && parts.length > 1) {
+  if (FLAT.has(top) && parts.length > 1) {
     return { kind: "file", dir: `${VAULT_DIR}/${top}` };
   }
   throw new VaultError("a path in .private/src has no place in the vault");
@@ -100,7 +104,7 @@ export function classifyVaultPath(path) {
   const file = { kind: "file", id: name.slice(0, 16) };
   if (parts[1] === "projects" && /^[0-9a-f]{16}$/.test(parts[2] ?? "") && parts.length === 4) return file;
   if (parts[1] === "gates" && Object.values(GATES).includes(parts[2]) && parts.length === 4) return file;
-  if ((parts[1] === "site" || parts[1] === "ops") && parts.length === 3) return file;
+  if (FLAT.has(parts[1]) && parts.length === 3) return file;
   return null;
 }
 

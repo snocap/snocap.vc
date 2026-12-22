@@ -24,7 +24,8 @@ the rest are run directly.
 ### The content vault
 
 Private projects and some site data are committed encrypted under `vault/`
-(`vault/projects/`, `vault/site/`, the gates' code under `vault/gates/`). File
+(`vault/projects/`, `vault/shared/`, `vault/site/`, the gates' code under
+`vault/gates/`). File
 names and project folder names under `vault/` are opaque ids, so neither a
 name nor a diff says anything about the content.
 
@@ -74,11 +75,16 @@ once unsealed, with its own `index.html`, scripts, styles and images, and a
 
 `path` is where it is served, `worker` the Worker that fronts it (one whose
 static assets are `.private/out/<worker>`); `pdf`, `tracking` and `public` are
-optional. `static` copies the folder as is; `bundle` bundles the one
-`<script type="module" src>` its `index.html` loads and copies the page's own
-scripts and stylesheets. A project may use its own relative files, the site's
-`/assets/...`, npm packages and other URLs. Images get opaque names in the
-output. Only the Workers in `PRIVATE_WORKERS` (`scripts/project/build.mjs`)
+optional. `static` copies the folder as is, minus `project.json`; `bundle`
+makes the same copy minus its JSX sources, plus the bundle of the one
+`<script type="module" src>` its `index.html` loads. Files keep their own
+names. A project may use its own relative files, the site's `/assets/...`, npm
+packages and other URLs, and files of the shared private folder
+`.private/src/shared/` by relative path (`../../shared/<file>` from the
+project's top; scripts refer from the top, HTML and CSS from their own file).
+The build copies each shared file a project uses into that project's output
+under an opaque name; a missing one, or any other reference out of the
+project folder, fails the build. Only the Workers in `PRIVATE_WORKERS` (`scripts/project/build.mjs`)
 front a project that does not say `"public": true`. Adding one is: drop in the folder, write `project.json`, seal,
 commit; the Worker's route table is generated from the manifests at build time.
 

@@ -218,6 +218,77 @@ test("rebuilding an outer project keeps a project nested in its output", async (
   assert.equal(read(repo, "deck-gate/deck/demo/index.html"), before);
 });
 
+/** A static and a bundle project that use files of the shared private folder. */
+function sharedFixture() {
+  const demo = staticProject();
+  demo["index.html"] =
+    `<html><head><link rel="stylesheet" href="../../shared/base.css" /></head><body><img src="../../shared/logo.png" /><img src="img/a.png" /></body></html>\n`;
+  demo["css/site.css"] = `.x { background: url(../../../shared/logo.png); }\n`;
+  demo["app.js"] = `const logo = "../../shared/logo.png";\n`;
+  const main = bundleProject();
+  main["slides/one.jsx"] =
+    `export const Slide = () => <img src="../../shared/photo.jpg" alt="" />;\n`;
+  const f = fixture({ main, demo });
+  put(f.src, "shared/logo.png", "logo bytes");
+  put(f.src, "shared/base.css", "body { margin: 0; }\n");
+  put(f.src, "shared/photo.jpg", "photo bytes");
+  put(f.src, "shared/unused.png", "shared but unused");
+  return f;
+}
+
+test("a project's shared files are copied into its own output under opaque names", async () => {
+  const { repo, env } = sharedFixture();
+  await buildAll(repo, { env });
+  const html = read(repo, "deck-gate/deck/demo/index.html");
+  const [, logo] = /<img src="([0-9a-f]{16}\.png)"/.exec(html);
+  const [, css] = /href="([0-9a-f]{16}\.css)"/.exec(html);
+  assert.ok(html.includes('src="img/a.png"'));
+  assert.equal(read(repo, `deck-gate/deck/demo/${logo}`), "logo bytes");
+  assert.equal(
+    read(repo, `deck-gate/deck/demo/${css}`),
+    "body { margin: 0; }\n",
+  );
+  assert.equal(
+    read(repo, "deck-gate/deck/demo/css/site.css"),
+    `.x { background: url(../${logo}); }\n`,
+  );
+  assert.equal(
+    read(repo, "deck-gate/deck/demo/app.js"),
+    `const logo = "${logo}";\n`,
+  );
+  const js = read(repo, "deck-gate/deck/deck.js");
+  const [photo] = /[0-9a-f]{16}\.jpg/.exec(js);
+  assert.ok(!js.includes("shared/photo"));
+  assert.equal(read(repo, `deck-gate/deck/${photo}`), "photo bytes");
+  // Each project gets only what it refers to; nothing shared is served on its own.
+  assert.ok(!existsSync(out(repo, `deck-gate/deck/${logo}`)));
+  const dir = join(repo, ".private/out/deck-gate");
+  const served = readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile())
+    .map((e) => readFileSync(join(e.parentPath, e.name), "utf8"))
+    .join("\n");
+  assert.ok(!served.includes("shared but unused"));
+  assert.ok(!existsSync(out(repo, "deck-gate/shared")));
+});
+
+test("a missing shared file or any other reference out of a project fails the build", async () => {
+  for (const ref of [
+    "../../shared/missing.png",
+    "../../shared/",
+    "../main/assets/pic.png",
+    "../../workers/deck-gate/wrangler.toml",
+    "../../../package.json",
+  ]) {
+    const { repo, env, src } = sharedFixture();
+    put(src, "projects/demo/more.html", `<img src="${ref}" />\n`);
+    await assert.rejects(buildProject(repo, "demo", { env }), (e) => {
+      assert.ok(e instanceof BuildError, ref);
+      assert.ok(!/demo|missing|shared\/|wrangler/.test(e.message), e.message);
+      return true;
+    });
+  }
+});
+
 test("a project that ships the file at its PDF path is marked so nothing generates it", async () => {
   const shipped = staticProject("/deck/demo/");
   shipped["project.json"] = JSON.stringify({

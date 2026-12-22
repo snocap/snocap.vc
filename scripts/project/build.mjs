@@ -15,7 +15,16 @@
 // .private/out/<worker>/<path>/, the Worker's static assets. Every
 // build also writes each Worker's route table. Messages are counts only,
 // never a name, path or content.
+//
+// A project may also use files of the shared private folder,
+// .private/src/shared/, by relative path (../../shared/<file> from the
+// project's top), so the unsealed folder works when opened as is. HTML and
+// CSS refer relative to their own file, scripts relative to the project's
+// top, where their page is. The build copies each shared file a project uses
+// into that project's output under an opaque name and points the reference
+// there; any other reference out of the project folder fails the build.
 import { build as esbuild } from "esbuild";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import {
   copyFileSync,
@@ -24,6 +33,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, posix } from "node:path";
@@ -41,6 +51,7 @@ const TRACKER = fileURLToPath(new URL("./tracker.js", import.meta.url));
 export const OUT_ROOT = `${PRIVATE_DIR}/out`;
 export const ROUTES_DIR = `${OUT_ROOT}/routes`;
 export const PROJECTS_DIR = `${SRC_DIR}/projects`;
+export const SHARED_DIR = `${SRC_DIR}/shared`;
 export const MANIFEST = "project.json";
 
 /** The Workers that may front a non-public project; any other needs `"public": true`. */
@@ -223,13 +234,16 @@ export function writeRoutes(repo, versions) {
   return Object.values(tables).reduce((n, t) => n + t.length, 0);
 }
 
-/** A relative reference inside the project folder, or null for anything else. */
+/**
+ * A relative reference inside the project folder, or null for anything else;
+ * a reference out of the folder is checked by sharedRefs.
+ */
 function localRef(ref) {
   if (/^[a-z][a-z0-9+.-]*:|^\/\/|^\//i.test(ref)) return null;
-  const clean = posix.normalize(ref.replace(/^\.\//, ""));
-  if (clean.startsWith("..") || clean.includes("\\"))
+  if (ref.includes("\\"))
     throw new BuildError("index.html refers outside its project folder");
-  return clean;
+  const clean = posix.normalize(ref.replace(/^\.\//, ""));
+  return clean.startsWith("..") ? null : clean;
 }
 
 const TAG = /<(script|link)\b[^>]*>(?:\s*<\/script>)?/gi;
@@ -316,6 +330,48 @@ export function renderPage(html, { entryTag, pdf, tracking, posthogKey }) {
   return page;
 }
 
+const TEXT = /\.(?:html?|css|[cm]?js|[jt]sx?)$/i;
+const SCRIPT = /\.(?:[cm]?js|[jt]sx?)$/i;
+const UP_REF = /(?<=["'`(]\s*)(?:\.\/)?(?:\.\.\/)+[^"'`()\s?#]*/g;
+
+/**
+ * The references out of project `name` in file `rel` of it: a map from each
+ * reference to the shared file it names, relative to .private/src/shared.
+ * Fails on a reference to anything else outside the project folder, or to a
+ * shared file that does not exist.
+ */
+export function sharedRefs(repo, name, rel, text) {
+  const top = `projects/${name}`;
+  const base = SCRIPT.test(rel) ? top : posix.dirname(`${top}/${rel}`);
+  const refs = new Map();
+  for (const [ref] of text.matchAll(UP_REF)) {
+    const target = posix.normalize(posix.join(base, ref));
+    if (target.startsWith(`${top}/`) || target === top) continue;
+    if (!target.startsWith("shared/") || target.endsWith("/"))
+      throw new BuildError("a project refers to a file outside its folder");
+    const file = join(repo, SRC_DIR, target);
+    if (!existsSync(file) || !statSync(file).isFile())
+      throw new BuildError(
+        "a project refers to a shared file that does not exist",
+      );
+    refs.set(ref, target.slice("shared/".length));
+  }
+  return refs;
+}
+
+/** The opaque output name of a shared file: a hash of its content, with its extension. */
+function sharedName(repo, file) {
+  const bytes = readFileSync(join(repo, SHARED_DIR, file));
+  const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
+  return `${hash}${posix.extname(file).toLowerCase()}`;
+}
+
+/** Replaces each quoted or url() reference in `refs` with its new value. */
+function rewriteRefs(text, refs) {
+  if (!refs.size) return text;
+  return text.replace(UP_REF, (ref) => refs.get(ref) ?? ref);
+}
+
 /** Empties `dir` except the output folders of other projects nested in it. */
 function cleanOutput(dir, keep) {
   if (!existsSync(dir)) return;
@@ -369,7 +425,21 @@ export async function buildProject(repo, name) {
     if (typeof posthogKey !== "string" || !posthogKey)
       throw new BuildError("site settings have no analytics key");
   }
-  const html = readFileSync(join(src, "index.html"), "utf8");
+  const used = new Set();
+  /** File `rel`'s text with its shared references pointed at their output copies. */
+  const withShared = (rel, text) => {
+    const refs = sharedRefs(repo, name, rel, text);
+    const dir = SCRIPT.test(rel) ? "." : posix.dirname(rel);
+    for (const [ref, file] of refs) {
+      used.add(file);
+      refs.set(ref, posix.relative(dir, sharedName(repo, file)));
+    }
+    return rewriteRefs(text, refs);
+  };
+  const html = withShared(
+    "index.html",
+    readFileSync(join(src, "index.html"), "utf8"),
+  );
   let entryTag;
   let bundled;
   let copies = all.filter((f) => f !== "index.html");
@@ -381,8 +451,21 @@ export async function buildProject(repo, name) {
         throw new BuildError(
           "index.html loads a file its project does not have",
         );
+    const sources = copies.filter((f) => f === entry.path || JSX.test(f));
+    copies = copies.filter((f) => !sources.includes(f));
     bundled = await bundle(join(src, entry.path));
-    copies = copies.filter((f) => f !== entry.path && !JSX.test(f));
+    const refs = new Map();
+    for (const rel of sources)
+      for (const [ref, file] of sharedRefs(
+        repo,
+        name,
+        rel,
+        readFileSync(join(src, rel), "utf8"),
+      )) {
+        used.add(file);
+        refs.set(ref, sharedName(repo, file));
+      }
+    bundled = rewriteRefs(bundled, refs);
   }
 
   const out = join(repo, OUT_ROOT, m.worker, outputOf(m));
@@ -399,7 +482,20 @@ export async function buildProject(repo, name) {
     mkdirSync(dirname(join(out, rel)), { recursive: true });
     write(join(out, rel));
   };
-  for (const rel of copies) put(rel, (p) => copyFileSync(join(src, rel), p));
+  for (const rel of copies) {
+    if (!TEXT.test(rel)) {
+      put(rel, (p) => copyFileSync(join(src, rel), p));
+      continue;
+    }
+    const text = readFileSync(join(src, rel), "utf8");
+    const rewritten = withShared(rel, text);
+    if (rewritten === text) put(rel, (p) => copyFileSync(join(src, rel), p));
+    else put(rel, (p) => writeFileSync(p, rewritten));
+  }
+  for (const file of used)
+    put(sharedName(repo, file), (p) =>
+      copyFileSync(join(repo, SHARED_DIR, file), p),
+    );
   if (bundled !== undefined) put("deck.js", (p) => writeFileSync(p, bundled));
   if (m.tracking) copyFileSync(TRACKER, join(out, "deck-tracker.js"));
   const page = renderPage(html, {
@@ -409,7 +505,7 @@ export async function buildProject(repo, name) {
     posthogKey,
   });
   put("index.html", (p) => writeFileSync(p, page));
-  return { files: copies.length + 1, worker: m.worker };
+  return { files: copies.length + used.size + 1, worker: m.worker };
 }
 
 /** Builds every project, or every project fronted by `worker`, and the route tables. */

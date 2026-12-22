@@ -114,6 +114,17 @@ test("a project folder is sealed under one opaque folder, and editing a file cha
   assert.deepEqual(git(dir, "diff", "--name-only").trim().split("\n"), [`${folder}/${id}.enc`]);
 });
 
+test("the shared private folder is sealed flat under vault/shared with opaque names", () => {
+  const { dir, ring, src } = sealedRepo();
+  put(src, "shared/img/logo.png", Buffer.from([0x89, 0x50, 0x4e, 0x47, 9]));
+  seal(dir, ring);
+  const id = fileId(ring.primary, "shared/img/logo.png");
+  assert.ok(existsSync(join(dir, `vault/shared/${id}.enc`)));
+  git(dir, "add", "-A", "vault");
+  assert.deepEqual(check(dir, { staged: true }), []);
+  assert.deepEqual([...openVault(ring, vaultSource(dir)).get("shared/img/logo.png")], [0x89, 0x50, 0x4e, 0x47, 9]);
+});
+
 test("deleting a file from the mirror removes it from the vault", () => {
   const { dir, ring, src } = sealedRepo();
   rmSync(join(src, "site/config.json"));
