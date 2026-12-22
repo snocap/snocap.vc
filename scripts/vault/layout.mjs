@@ -42,14 +42,21 @@ export const REMOVED_PATHS = [
   "workers/shared",
 ];
 
-/** Directories never sealed: tool caches created by running code in .private/src. */
-const SKIP_DIRS = new Set(["node_modules", ".wrangler", "dist", ".astro"]);
+/**
+ * Tool caches created by running code in .private/src, never sealed: only at
+ * the top of .private/src or of a Worker folder, where the tools write them.
+ * The same names anywhere else, a project included, are content.
+ */
+const CACHE_DIRS = new Set(["node_modules", ".wrangler", ".astro"]);
 const SKIP_FILES = new Set([".DS_Store", MARKER]);
 
 const NAME = /^[a-z0-9][a-z0-9-]*$/;
 
-export function skipDir(name) {
-  return SKIP_DIRS.has(name);
+/** True for a tool cache; `path` is relative to .private/src. */
+export function skipDir(path) {
+  const parts = path.split("/");
+  if (!CACHE_DIRS.has(parts.at(-1))) return false;
+  return parts.length === 1 || (parts.length === 3 && parts[0] === "workers");
 }
 
 export function skipFile(name) {

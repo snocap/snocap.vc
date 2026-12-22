@@ -366,3 +366,14 @@ test("the Pages guard finds a project path in a Pages build from the sealed mani
   put(dist, "deck/demo/index.html", "x");
   assert.deepEqual(pagesGuard(repo, dist, { env }), { checked: 1, found: 1 });
 });
+
+test("a project folder not named in lowercase words fails the build with a count", async () => {
+  const { repo, env } = fixture({
+    main: bundleProject(),
+    My_Demo: staticProject("/deck/mine/"),
+  });
+  await assert.rejects(
+    buildAll(repo, { env }),
+    /^Error: 1 project folder\(s\) are not named in lowercase words$/,
+  );
+});

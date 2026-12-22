@@ -193,6 +193,29 @@ test("unseal keeps tool caches in the mirror", () => {
   assert.deepEqual(sealCheck(dir, ring), []);
 });
 
+test("a project's dist and node_modules folders are content, sealed and unsealed with it", () => {
+  const { dir, ring, src } = sealedRepo();
+  put(src, "projects/demo/dist/app.js", "window.a = 1;\n");
+  put(src, "projects/demo/node_modules/pkg/index.js", "window.b = 1;\n");
+  assert.equal(sealCheck(dir, ring).length, 2);
+  seal(dir, ring);
+  assert.deepEqual(sealCheck(dir, ring), []);
+  rmSync(join(dir, ".private"), { recursive: true });
+  unseal(dir, ring);
+  assert.equal(readFileSync(join(src, "projects/demo/dist/app.js"), "utf8"), "window.a = 1;\n");
+  assert.ok(existsSync(join(src, "projects/demo/node_modules/pkg/index.js")));
+});
+
+test("seal names a count for files it will not seal, seals none of them, and seal --check agrees", () => {
+  const { dir, ring, src } = sealedRepo();
+  const before = vaultSource(dir);
+  put(src, "stray.txt", "x");
+  put(src, "projects/Bad_Name/index.html", "x");
+  assert.throws(() => seal(dir, ring), /^Error: 2 file\(s\) in .private\/src have no place in the vault/);
+  assert.deepEqual(vaultSource(dir).paths, before.paths);
+  assert.equal(sealCheck(dir, ring).length, 2);
+});
+
 test("seal refuses without an unsealed mirror", () => {
   const { dir, ring } = sealedRepo();
   rmSync(join(dir, ".private"), { recursive: true });

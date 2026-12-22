@@ -43,7 +43,7 @@ function walk(root, rel = "", out = [], { skip = true } = {}) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = rel ? `${rel}/${entry.name}` : entry.name;
     if (entry.isDirectory()) {
-      if (!skip || !skipDir(entry.name)) walk(root, path, out, { skip });
+      if (!skip || !skipDir(path)) walk(root, path, out, { skip });
     } else if (entry.isFile()) {
       if (!skip || !skipFile(entry.name)) out.push(path);
     } else {
@@ -104,11 +104,21 @@ export function openVault(ring, source) {
 /** Encrypts a plaintext tree with `key` into a vault tree. */
 export function sealTree(key, plain) {
   const vault = new Map();
+  let refused = 0;
   for (const [path, bytes] of plain) {
-    const { dir } = route(path, key);
+    let dir;
+    try {
+      ({ dir } = route(path, key));
+    } catch (e) {
+      if (!(e instanceof VaultError)) throw e;
+      refused++;
+      continue;
+    }
     const { id, envelope } = sealFile(key, path, mimeFor(path), bytes);
     vault.set(`${dir}/${id}.enc`, envelope);
   }
+  if (refused)
+    throw new VaultError(`${refused} file(s) in .private/src have no place in the vault; nothing was sealed`);
   return vault;
 }
 

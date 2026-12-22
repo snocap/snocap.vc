@@ -75,10 +75,16 @@ function walkFiles(dir, rel = "", out = []) {
 export function listProjects(repo) {
   const root = join(repo, PROJECTS_DIR);
   if (!existsSync(root)) return [];
-  return readdirSync(root, { withFileTypes: true })
-    .filter((e) => e.isDirectory() && NAME.test(e.name))
+  const names = readdirSync(root, { withFileTypes: true })
+    .filter((e) => e.isDirectory())
     .map((e) => e.name)
     .sort();
+  const bad = names.filter((n) => !NAME.test(n)).length;
+  if (bad)
+    throw new BuildError(
+      `${bad} project folder(s) are not named in lowercase words`,
+    );
+  return names;
 }
 
 /** The path prefixes a Worker's wrangler.toml routes it, and whether it serves .private/out/<worker>. */
