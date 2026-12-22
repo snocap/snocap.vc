@@ -13,6 +13,7 @@ on:
       - ".github/workflows/wrangler-deploy/**"
       - "scripts/vault/**"
       - "vault/projects/**"
+      - "vault/shared/**"
       - "vault/site/**"
       - "vault/ops/**"
       - "public/assets/fonts/**"
@@ -67,11 +68,15 @@ jobs:
       - name: Check deck size budgets
         run: bash scripts/ci/quiet.sh check-deck npm run check:deck
 
-      # A hash of the projects' tracked inputs (scripts/project/version.mjs),
-      # echoed back as X-Deck-Version.
+      # The version of the project served at /deck/ (scripts/project/version.mjs).
+      # The route table carries every project's version and the gate echoes it
+      # back as X-Deck-Version; the smoke check expects this one.
       - name: Deck version
         id: version
-        run: echo "value=$(npm run --silent project -- version)" >> "$GITHUB_OUTPUT"
+        env:
+          SITE_CONTENT_KEY: ${{ secrets.SITE_CONTENT_KEY }}
+          SITE_CONTENT_KEY_NEXT: ${{ secrets.SITE_CONTENT_KEY_NEXT }}
+        run: echo "value=$(npm run --silent project -- version /deck/)" >> "$GITHUB_OUTPUT"
 
       # Refuse to deploy a Worker with no deck behind it or no version to echo.
       - name: Check deploy inputs
@@ -84,7 +89,6 @@ jobs:
       - uses: ./.github/workflows/wrangler-deploy
         with:
           gate: deck-gate
-          args: --var DECK_VERSION:${{ steps.version.outputs.value }}
           api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 

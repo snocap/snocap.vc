@@ -6,7 +6,7 @@
 // folder.
 
 /**
- * @typedef {{ output: string, pdf?: string, folders?: string[] }} RouteEntry
+ * @typedef {{ output: string, pdf?: string, folders?: string[], version?: string }} RouteEntry
  * @typedef {{ kind: "redirect", location: string }
  *   | { kind: "asset", path: string }
  *   | { kind: "not-found" }} Route
@@ -89,5 +89,25 @@ export function projectRoutes(table) {
     };
   }
 
-  return { owns, resolve };
+  /**
+   * The version of the project that owns a path: its PDF, else the longest
+   * output it falls under, so a project nested in another wins its paths.
+   * Undefined for a path no project owns or one without a version.
+   * @param {string} pathname
+   * @returns {string | undefined}
+   */
+  function versionFor(pathname) {
+    const pdfOwner = table.find(({ pdf }) => pdf === pathname);
+    if (pdfOwner) return pdfOwner.version;
+    let best;
+    for (const entry of table) {
+      const { output } = entry;
+      const under =
+        pathname === `/${output}` || pathname.startsWith(`/${output}/`);
+      if (under && (!best || output.length > best.output.length)) best = entry;
+    }
+    return best?.version;
+  }
+
+  return { owns, resolve, versionFor };
 }

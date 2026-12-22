@@ -103,10 +103,13 @@ npm run pdf                                  # print to PDF, then re-encode its 
 npm run check:deck                           # fail if anything is over budget
 ```
 
-`npm run project -- version` prints the projects' version: a hash of the
-tracked files that shape them (`vault/projects`, `vault/site`, the project
+Each project has a version: a hash of the committed files that shape it (its
+own folder under `vault/projects`, `vault/shared`, `vault/site`, the project
 and PDF scripts, fonts and the lockfile; `scripts/project/version.mjs` lists
-them). The deck deploy sends it back as the `X-Deck-Version` header. The Pages
+them). The build writes it into the route table, and the gate sends it back as
+the `X-Deck-Version` header on that project's paths.
+`npm run project -- version <path>` prints the version of the project served at
+`<path>`. The Pages
 deploy runs `npm run project -- pages-guard dist`, which fails when a
 project's path is in the Pages build.
 

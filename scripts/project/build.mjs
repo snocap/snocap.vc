@@ -27,9 +27,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, posix } from "node:path";
-import { PRIVATE_DIR, SRC_DIR } from "../vault/layout.mjs";
+import { PRIVATE_DIR, projectId, SRC_DIR } from "../vault/layout.mjs";
+import { keyringFromEnv } from "../vault/vault.mjs";
 import { posthogSnippet } from "./page.mjs";
 import { pdfAsset } from "./resolve.mjs";
+import { projectVersion, trackedProjects } from "./version.mjs";
 
 const TOOL_MODULES = fileURLToPath(
   new URL("../../node_modules", import.meta.url),
@@ -150,13 +152,34 @@ export function claimedPaths(m) {
 }
 
 /**
+ * Looks up each project's version at HEAD (./version.mjs) by finding its
+ * vault folder with the key in `env`. A project gets none when no key is set
+ * or its folder is not committed yet, as in a local build; the deploy checks
+ * that the version it serves is there.
+ * @returns {(name: string) => string | undefined}
+ */
+export function committedVersions(repo, env = process.env) {
+  const ring = keyringFromEnv(env, { strict: false });
+  if (!ring) return () => undefined;
+  const tracked = trackedProjects(repo);
+  return (name) => {
+    const id = [ring.primary, ring.next]
+      .filter(Boolean)
+      .map((k) => projectId(k, name))
+      .find((i) => tracked.includes(i));
+    return id ? projectVersion(repo, id) : undefined;
+  };
+}
+
+/**
  * Each Worker's route table,
- * { worker: [{ output, build, folders, pdf?, ownPdf? }] }, sorted. `folders`
- * lists the subfolders holding an index.html, served at their folder URL.
+ * { worker: [{ output, build, folders, version?, pdf?, ownPdf? }] }, sorted.
+ * `folders` lists the subfolders holding an index.html, served at their
+ * folder URL. `version` is the project's version, from `versions`.
  * `ownPdf` means the project ships its own file where the gate serves
  * its PDF, so none is generated. Fails when two projects claim one path.
  */
-export function routeTables(repo) {
+export function routeTables(repo, versions = () => undefined) {
   const owner = new Set();
   const tables = {};
   for (const name of listProjects(repo)) {
@@ -171,6 +194,8 @@ export function routeTables(repo) {
       .map((f) => f.slice(0, -"/index.html".length))
       .sort();
     const entry = { output, build: m.build, folders };
+    const version = versions(name);
+    if (version) entry.version = version;
     if (m.pdf) {
       entry.pdf = m.pdf;
       const own = `${output.split("/").pop()}.pdf`;
@@ -184,8 +209,8 @@ export function routeTables(repo) {
 }
 
 /** Writes .private/out/routes/<worker>.json for every Worker that fronts a project. */
-export function writeRoutes(repo) {
-  const tables = routeTables(repo);
+export function writeRoutes(repo, versions) {
+  const tables = routeTables(repo, versions);
   const dir = join(repo, ROUTES_DIR);
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
@@ -388,8 +413,8 @@ export async function buildProject(repo, name) {
 }
 
 /** Builds every project, or every project fronted by `worker`, and the route tables. */
-export async function buildAll(repo, { worker } = {}) {
-  writeRoutes(repo);
+export async function buildAll(repo, { worker, versions } = {}) {
+  writeRoutes(repo, versions);
   let projects = 0;
   let files = 0;
   for (const name of listProjects(repo)) {

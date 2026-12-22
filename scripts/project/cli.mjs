@@ -2,16 +2,23 @@
 // Private project commands. Output is counts only, never a name, path or content.
 //   build [<name>] [--worker <w>]  build one project, every project of a Worker, or all
 //   serve [<name>] [--port 8788]   build <name> when given, then preview .private/out with public/assets
-//   version                        print the projects' input hash (X-Deck-Version)
+//   version <path> [--worker w]    print the version of the project served at <path> (X-Deck-Version)
 //   routes                         write each Worker's route table from the manifests
 //   pages-guard <dir>              fail when any project's path is in a Pages build
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { VaultError } from "../vault/envelope.mjs";
-import { BuildError, buildAll, buildProject, writeRoutes } from "./build.mjs";
+import {
+  BuildError,
+  buildAll,
+  buildProject,
+  committedVersions,
+  routeTables,
+  writeRoutes,
+} from "./build.mjs";
 import { pagesGuard } from "./guard.mjs";
 import { serve } from "./serve.mjs";
-import { projectsVersion, VersionError } from "./version.mjs";
+import { VersionError } from "./version.mjs";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -34,13 +41,27 @@ function parse(args) {
   return { flags, positional };
 }
 
+/** The committed version of the project a Worker serves at `path`. */
+function servedVersion(path, worker) {
+  if (!path) throw new BuildError("usage: project version <path>");
+  const table = routeTables(repo, committedVersions(repo))[worker] ?? [];
+  const entry = table.find((e) => `/${e.output}/` === path);
+  if (!entry) throw new BuildError("no project is served at that path");
+  if (!entry.version)
+    throw new BuildError("the project has no committed version");
+  return entry.version;
+}
+
 async function build(name, worker) {
   if (name) {
-    writeRoutes(repo);
+    writeRoutes(repo, committedVersions(repo));
     const r = await buildProject(repo, name);
     console.log(`project: built 1 project, ${r.files} file(s)`);
   } else {
-    const r = await buildAll(repo, { worker });
+    const r = await buildAll(repo, {
+      worker,
+      versions: committedVersions(repo),
+    });
     console.log(`project: built ${r.projects} project(s), ${r.files} file(s)`);
   }
 }
@@ -56,9 +77,10 @@ export async function main(argv) {
     await serve(repo, { port, host: flags.host ?? "127.0.0.1" });
     console.log(`project: serving on port ${port}`);
   } else if (cmd === "version") {
-    console.log(projectsVersion(repo));
+    console.log(servedVersion(positional[0], flags.worker ?? "deck-gate"));
   } else if (cmd === "routes") {
-    console.log(`project: route tables list ${writeRoutes(repo)} project(s)`);
+    const n = writeRoutes(repo, committedVersions(repo));
+    console.log(`project: route tables list ${n} project(s)`);
   } else if (cmd === "pages-guard") {
     if (!positional[0])
       throw new BuildError("usage: project pages-guard <dir>");

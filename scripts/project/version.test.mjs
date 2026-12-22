@@ -10,7 +10,15 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
-import { projectsVersion, versionInputs } from "./version.mjs";
+import {
+  projectVersion,
+  projectVersions,
+  trackedProjects,
+  versionInputs,
+} from "./version.mjs";
+
+const A = "0123456789abcdef";
+const B = "fedcba9876543210";
 
 const dirs = [];
 after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -21,6 +29,7 @@ const FILES = {
   "vault/projects/fedcba9876543210/b.enc": "b",
   "vault/gates/deck/e.enc": "e",
   "vault/site/c.enc": "c",
+  "vault/shared/s.enc": "s",
   "public/assets/fonts/f.woff2": "f",
   "public/assets/hero/h.png": "h",
   "package-lock.json": "{}",
@@ -58,8 +67,7 @@ function repo() {
 
 const inputs = [
   "scripts/project/build.mjs",
-  "vault/projects/0123456789abcdef/a.enc",
-  "vault/projects/fedcba9876543210/b.enc",
+  "vault/shared/s.enc",
   "vault/site/c.enc",
   "public/assets/fonts/f.woff2",
   "package-lock.json",
@@ -72,13 +80,41 @@ const inputs = [
   ".github/workflows/wrangler-deploy/action.yml",
 ];
 for (const path of inputs) {
-  test(`version changes when ${path} changes`, () => {
+  test(`every project's version changes when ${path} changes`, () => {
     const r = repo();
-    const before = projectsVersion(r.dir);
+    const before = [projectVersion(r.dir, A), projectVersion(r.dir, B)];
     r.change(path);
-    assert.notEqual(projectsVersion(r.dir), before);
+    assert.notEqual(projectVersion(r.dir, A), before[0]);
+    assert.notEqual(projectVersion(r.dir, B), before[1]);
   });
 }
+
+test("a change in one project's folder changes only that project's version", () => {
+  const r = repo();
+  const before = [projectVersion(r.dir, A), projectVersion(r.dir, B)];
+  r.change(`vault/projects/${A}/a.enc`);
+  assert.notEqual(projectVersion(r.dir, A), before[0]);
+  assert.equal(projectVersion(r.dir, B), before[1]);
+});
+
+test("the tracked projects are listed by folder id, one version each", () => {
+  const r = repo();
+  assert.deepEqual(trackedProjects(r.dir), [A, B]);
+  assert.deepEqual(projectVersions(r.dir), [
+    projectVersion(r.dir, A),
+    projectVersion(r.dir, B),
+  ]);
+  assert.notEqual(projectVersion(r.dir, A), projectVersion(r.dir, B));
+});
+
+test("a project that is not tracked, or not named by an id, is refused", () => {
+  const r = repo();
+  assert.throws(
+    () => projectVersion(r.dir, "0000000000000000"),
+    /the project is not tracked/,
+  );
+  assert.throws(() => projectVersion(r.dir, "../x"), /16 hex characters/);
+});
 
 for (const path of [
   "vault/gates/deck/e.enc",
@@ -88,17 +124,17 @@ for (const path of [
 ]) {
   test(`version ignores ${path}`, () => {
     const r = repo();
-    const before = projectsVersion(r.dir);
+    const before = projectVersion(r.dir, A);
     r.change(path);
-    assert.equal(projectsVersion(r.dir), before);
+    assert.equal(projectVersion(r.dir, A), before);
   });
 }
 
 test("version is 12 hex characters and stable across calls", () => {
   const r = repo();
-  const v = projectsVersion(r.dir);
+  const v = projectVersion(r.dir, A);
   assert.match(v, /^[0-9a-f]{12}$/);
-  assert.equal(projectsVersion(r.dir), v);
+  assert.equal(projectVersion(r.dir, A), v);
 });
 
 test("a repo with no projects is refused", () => {
@@ -109,7 +145,7 @@ test("a repo with no projects is refused", () => {
     ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"],
     { cwd: r.dir },
   );
-  assert.throws(() => projectsVersion(r.dir), /no projects are tracked/);
+  assert.throws(() => projectVersions(r.dir), /no projects are tracked/);
 });
 
 test("the deck gate deploy runs on a change to every version input", () => {
@@ -120,7 +156,7 @@ test("the deck gate deploy runs on a change to every version input", () => {
   const paths = [...workflow.matchAll(/^\s+- "([^"]+)"$/gm)].map((m) =>
     m[1].replace(/\/\*\*$/, ""),
   );
-  for (const input of versionInputs()) {
+  for (const input of [...versionInputs(), "vault/projects"]) {
     const covered = paths.some((p) => input === p || input.startsWith(`${p}/`));
     assert.ok(covered, `${input} is not a deploy-worker.yml trigger path`);
   }

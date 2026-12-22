@@ -13,17 +13,21 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { deriveKey, generateKey, parseKey } from "../vault/envelope.mjs";
+import { projectId } from "../vault/layout.mjs";
 import { keyringFromEnv, seal, unseal } from "../vault/vault.mjs";
 import {
   BuildError,
   buildAll,
   buildProject,
+  committedVersions,
   readManifest,
   ROUTES_DIR,
   routeTables,
 } from "./build.mjs";
 import { errorLine } from "./cli.mjs";
 import { pagesGuard } from "./guard.mjs";
+import { projectRoutes } from "./resolve.mjs";
+import { projectVersion } from "./version.mjs";
 import { resolvePath, resolveRequest } from "./serve.mjs";
 
 const dirs = [];
@@ -376,4 +380,54 @@ test("a project folder not named in lowercase words fails the build with a count
     buildAll(repo, { env }),
     /^Error: 1 project folder\(s\) are not named in lowercase words$/,
   );
+});
+
+test("a path's version is its project's: the PDF's owner, else the longest output it is under", () => {
+  const { versionFor } = projectRoutes([
+    { output: "deck", pdf: "/deck.pdf", version: "v-outer" },
+    { output: "deck/inner", pdf: "/deck/inner.pdf", version: "v-inner" },
+  ]);
+  assert.equal(versionFor("/deck.pdf"), "v-outer");
+  assert.equal(versionFor("/deck/x.png"), "v-outer");
+  assert.equal(versionFor("/deck"), "v-outer");
+  assert.equal(versionFor("/deck/inner.pdf"), "v-inner");
+  assert.equal(versionFor("/deck/inner"), "v-inner");
+  assert.equal(versionFor("/deck/inner/a/b.png"), "v-inner");
+  assert.equal(versionFor("/deck/innerx/"), "v-outer");
+  assert.equal(versionFor("/deckx"), undefined);
+});
+
+test("the route table carries each project's version from the lookup it is given", () => {
+  const { repo } = fixture({ main: bundleProject() });
+  assert.equal(routeTables(repo)["deck-gate"][0].version, undefined);
+  assert.equal(
+    routeTables(repo, (name) => `v-${name}`)["deck-gate"][0].version,
+    "v-main",
+  );
+});
+
+test("a committed project's version is found from its name with the key, and none without it", () => {
+  const { repo, env, derived } = fixture({
+    demo: staticProject("/deck/demo/"),
+    draft: staticProject("/deck/draft/"),
+  });
+  const git = (...a) => execFileSync("git", a, { cwd: repo, stdio: "pipe" });
+  git("init", "-q");
+  const ring = keyringFromEnv(env);
+  const saved = join(repo, "saved");
+  execFileSync("cp", ["-a", join(repo, ".private/src"), saved]);
+  rmSync(join(saved, "projects/draft"), { recursive: true });
+  unseal(repo, ring);
+  execFileSync("cp", ["-a", `${saved}/.`, join(repo, ".private/src")]);
+  seal(repo, ring);
+  rmSync(saved, { recursive: true });
+  git("add", "vault");
+  git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x");
+  const versions = committedVersions(repo, env);
+  assert.equal(
+    versions("demo"),
+    projectVersion(repo, projectId(derived, "demo")),
+  );
+  assert.equal(versions("draft"), undefined);
+  assert.equal(committedVersions(repo, {})("demo"), undefined);
 });
