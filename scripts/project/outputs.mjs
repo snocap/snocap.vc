@@ -3,7 +3,7 @@
 // goes. The deck pipeline scripts (images, PDF, budgets) run once per entry,
 // so a project nested in another's path is never judged as part of it.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, posix } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { OUT_ROOT, ROUTES_DIR } from "./build.mjs";
 
 /**
@@ -32,6 +32,29 @@ export function projectOutputs(repo, worker = "deck-gate") {
         .map((o) => dirOf(o.output)),
     };
   });
+}
+
+const FROM_FILE = /\.(?:html?|css|svg)$/i;
+
+/**
+ * The asset references in text file `file` of the project output at `dir`:
+ * each whole relative reference with an `assets/` folder and an extension in
+ * `exts`, as { ref, index, path }. `path` is resolved from the file for HTML,
+ * CSS and SVG, and from the project's top, where its page is, for scripts.
+ * Site-absolute references (`/assets/...`) and other URLs are not the
+ * project's files and are left out.
+ */
+export function assetRefs(dir, file, body, exts) {
+  const re = new RegExp(
+    `(?<![\\w./-])(?:\\.{1,2}/)*(?:[\\w-][\\w.-]*/)*assets/[\\w./-]+\\.(?:${exts})(?![\\w-])`,
+    "gi",
+  );
+  const base = FROM_FILE.test(file) ? dirname(file) : dir;
+  return [...body.matchAll(re)].map((m) => ({
+    ref: m[0],
+    index: m.index,
+    path: join(base, m[0]),
+  }));
 }
 
 /** Files under `dir` whose name matches `test`, leaving out the `skip` dirs. */

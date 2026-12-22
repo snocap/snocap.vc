@@ -25,12 +25,13 @@
  *      few colours (flat art, -> palette PNG sized to the colours in use, which
  *      line work, logos)         keeps edges crisp and beats both of the above
  *
- * A codec change renames the file, so references to it inside .private/out/deck-gate/deck are
- * rewritten. Only assets whose path appears verbatim in a text file are
- * eligible, which keeps dynamically-built references (`assets/logos/${src}`)
- * out of it by construction. A final pass asserts every asset referenced from
- * .private/out/deck-gate/deck still exists, so a bad rewrite fails the build instead of shipping
- * a blank slide.
+ * A codec change renames the file, so references to it inside the project are
+ * rewritten. Only assets whose whole path appears in a text file are eligible
+ * (scripts/project/outputs.mjs assetRefs), which keeps dynamically-built
+ * references (`assets/logos/${src}`) out of it by construction, and never
+ * when a file already has the new name. A final pass asserts every asset the
+ * project refers to still exists, so a bad rewrite fails the build instead of
+ * shipping a blank slide.
  */
 import sharp from "sharp";
 import {
@@ -39,10 +40,11 @@ import {
   writeFileSync,
   statSync,
   unlinkSync,
+  existsSync,
 } from "node:fs";
-import { join, extname, relative, basename } from "node:path";
+import { extname, relative, basename } from "node:path";
 import { fileURLToPath } from "node:url";
-import { projectOutputs, walkOwn } from "./project/outputs.mjs";
+import { assetRefs, projectOutputs, walkOwn } from "./project/outputs.mjs";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
 
@@ -65,9 +67,8 @@ const EXTERNALLY_LINKED = new Set();
 
 const IMAGE_RE = /\.(png|jpe?g|webp)$/i;
 const TEXT_RE = /\.(html|css|js|jsx|mjs|json|svg|txt)$/i;
-// Any asset reference in the deck's own markup/scripts, e.g.
-// "assets/0123456789abcdef.png" or url('assets/fedcba9876543210.png').
-const REFERENCE_RE = /assets\/[\w./-]+\.(?:png|jpe?g|webp)/gi;
+const IMAGE_EXTS = "png|jpe?g|webp";
+const refsIn = (dir, file, body) => assetRefs(dir, file, body, IMAGE_EXTS);
 
 /** Alpha that is fully opaque everywhere carries no information — drop it. */
 async function alphaIsUsed(file, meta) {
@@ -187,14 +188,20 @@ async function optimize(DECK_DIR, skip) {
   const textFiles = walkOwn(DECK_DIR, TEXT_RE, skip);
   const text = new Map(textFiles.map((f) => [f, readFileSync(f, "utf8")]));
   const referenced = new Set();
-  for (const body of text.values()) {
-    for (const m of body.matchAll(REFERENCE_RE)) referenced.add(m[0]);
+  for (const [file, body] of text) {
+    for (const r of refsIn(DECK_DIR, file, body)) referenced.add(r.path);
   }
 
-  function rewriteReferences(fromRel, toRel) {
+  function rewriteReferences(from, ext) {
     for (const [file, body] of text) {
-      if (!body.includes(fromRel)) continue;
-      text.set(file, body.split(fromRel).join(toRel));
+      let next = body;
+      for (const r of refsIn(DECK_DIR, file, body).reverse()) {
+        if (r.path !== from) continue;
+        const ref = r.ref.slice(0, -extname(r.ref).length) + ext;
+        next =
+          next.slice(0, r.index) + ref + next.slice(r.index + r.ref.length);
+      }
+      text.set(file, next);
     }
   }
 
@@ -210,16 +217,20 @@ async function optimize(DECK_DIR, skip) {
     // A rename is only safe when every reference to the file is visible here: it
     // must appear verbatim inside .private/out/deck-gate/deck, and nothing outside the deck may
     // deep-link it.
-    const allowRename = referenced.has(rel) && !EXTERNALLY_LINKED.has(rel);
-    const { ext, why, data } = await encode(file, allowRename);
-    const renaming = ext !== extname(file).toLowerCase();
+    // It must also not land on a file that already exists.
+    const allowRename = referenced.has(file) && !EXTERNALLY_LINKED.has(rel);
+    let { ext, why, data } = await encode(file, allowRename);
+    let dest = file.slice(0, -extname(file).length) + ext;
+    if (dest !== file && existsSync(dest)) {
+      ({ ext, why, data } = await encode(file, false));
+      dest = file;
+    }
     if (data.length >= before) continue;
 
-    const dest = renaming ? file.slice(0, -extname(file).length) + ext : file;
     writeFileSync(dest, data);
     if (dest !== file) {
       unlinkSync(file);
-      rewriteReferences(rel, relative(DECK_DIR, dest));
+      rewriteReferences(file, ext);
     }
 
     totalBefore += before;
@@ -232,12 +243,9 @@ async function optimize(DECK_DIR, skip) {
   // Integrity gate: nothing may reference an asset that is not on disk.
   const missing = [];
   for (const [file, body] of text) {
-    for (const m of body.matchAll(REFERENCE_RE)) {
-      try {
-        statSync(join(DECK_DIR, m[0]));
-      } catch {
-        missing.push(`${relative(DECK_DIR, file)} -> ${m[0]}`);
-      }
+    for (const r of refsIn(DECK_DIR, file, body)) {
+      if (!existsSync(r.path))
+        missing.push(`${relative(DECK_DIR, file)} -> ${r.ref}`);
     }
   }
   if (missing.length > 0) {

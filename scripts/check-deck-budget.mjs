@@ -37,7 +37,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { OUT_ROOT } from "./project/build.mjs";
-import { projectOutputs, walkOwn } from "./project/outputs.mjs";
+import { assetRefs, projectOutputs, walkOwn } from "./project/outputs.mjs";
 import { resolvePath } from "./project/serve.mjs";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
@@ -62,10 +62,10 @@ const exists = (p) => {
 
 const IMAGE_RE = /\.(png|jpe?g|webp|gif)$/i;
 const TEXT_RE = /\.(html|css|js|jsx|mjs|json)$/i;
-const REFERENCE_RE = /assets\/[\w./-]+\.(?:png|jpe?g|webp|gif|svg)/gi;
+const ASSET_EXTS = "png|jpe?g|webp|gif|svg";
 
-// Every url() target in the deck's own CSS, quoted or not. REFERENCE_RE above
-// cannot stand in for this: it only matches paths beginning `assets/`, its
+// Every url() target in the deck's own CSS, quoted or not. assetRefs cannot
+// stand in for this: it only matches paths with an `assets/` folder, its
 // character class excludes spaces, and it lists no font extensions — so the
 // deck's `url("./fonts/NB Akademie Std/NB Akademie Std.woff2")` was invisible
 // to it. That reference pointed at /deck/fonts/, nothing was ever there, and
@@ -148,17 +148,17 @@ for (const [i, project] of projects.entries()) {
   const textFiles = walkOwn(DECK, TEXT_RE, project.nested);
   const referenced = new Set();
   for (const f of textFiles) {
-    for (const m of readFileSync(f, "utf8").matchAll(REFERENCE_RE)) {
-      referenced.add(m[0]);
+    for (const r of assetRefs(DECK, f, readFileSync(f, "utf8"), ASSET_EXTS)) {
+      referenced.add(r.path);
     }
   }
   let pageLoad = textFiles.reduce((a, f) => a + statSync(f).size, 0);
-  for (const rel of referenced) {
-    try {
-      pageLoad += statSync(join(DECK, rel)).size;
-    } catch {
-      failures.push(`✗ ${label} references a missing asset: ${rel}`);
-    }
+  for (const path of referenced) {
+    if (exists(path)) pageLoad += statSync(path).size;
+    else
+      failures.push(
+        `✗ ${label} references a missing asset: ${relative(DECK, path)}`,
+      );
   }
 
   // Every url() in the deck's CSS must resolve, fonts included. Site-absolute
