@@ -29,6 +29,7 @@ import {
 import { dirname, join, posix } from "node:path";
 import { PRIVATE_DIR, SRC_DIR } from "../vault/layout.mjs";
 import { posthogSnippet } from "./page.mjs";
+import { pdfAsset } from "./resolve.mjs";
 
 const TOOL_MODULES = fileURLToPath(
   new URL("../../node_modules", import.meta.url),
@@ -138,13 +139,15 @@ export const outputOf = (m) => m.path.slice(1, -1);
 export function claimedPaths(m) {
   const output = outputOf(m);
   const paths = [`/${output}`, `/${output}/`];
-  if (m.pdf) paths.push(m.pdf, `/${output}/${output.split("/").pop()}.pdf`);
+  if (m.pdf) paths.push(m.pdf, pdfAsset(output));
   return paths;
 }
 
 /**
- * Each Worker's route table, { worker: [{ output, build, pdf?, ownPdf? }] },
- * sorted. `ownPdf` means the project ships its own file where the gate serves
+ * Each Worker's route table,
+ * { worker: [{ output, build, folders, pdf?, ownPdf? }] }, sorted. `folders`
+ * lists the subfolders holding an index.html, served at their folder URL.
+ * `ownPdf` means the project ships its own file where the gate serves
  * its PDF, so none is generated. Fails when two projects claim one path.
  */
 export function routeTables(repo) {
@@ -157,7 +160,11 @@ export function routeTables(repo) {
       owner.add(p);
     }
     const output = outputOf(m);
-    const entry = { output, build: m.build };
+    const folders = walkFiles(join(repo, PROJECTS_DIR, name))
+      .filter((f) => f.endsWith("/index.html"))
+      .map((f) => f.slice(0, -"/index.html".length))
+      .sort();
+    const entry = { output, build: m.build, folders };
     if (m.pdf) {
       entry.pdf = m.pdf;
       const own = `${output.split("/").pop()}.pdf`;

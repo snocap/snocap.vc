@@ -24,7 +24,7 @@ import {
 } from "./build.mjs";
 import { errorLine } from "./cli.mjs";
 import { pagesGuard } from "./guard.mjs";
-import { resolvePath } from "./serve.mjs";
+import { resolvePath, resolveRequest } from "./serve.mjs";
 
 const dirs = [];
 after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -187,11 +187,20 @@ test("a throwaway static project is copied verbatim and routed by its Worker's t
     readFileSync(join(repo, ROUTES_DIR, "deck-gate.json"), "utf8"),
   );
   assert.deepEqual(table, [
-    { output: "deck", build: "bundle", pdf: "/deck.pdf" },
-    { output: "deck/demo", build: "static" },
+    { output: "deck", build: "bundle", folders: [], pdf: "/deck.pdf" },
+    { output: "deck/demo", build: "static", folders: ["docs"] },
   ]);
   assert.ok(resolvePath(repo, "/deck/demo/"));
   assert.ok(resolvePath(repo, "/deck/"));
+  assert.equal(
+    read(repo, "deck-gate/deck/demo/docs/index.html"),
+    "<p>docs</p>\n",
+  );
+  assert.ok(resolvePath(repo, "/deck/demo/docs/"));
+  assert.deepEqual(resolveRequest(repo, "/deck/demo/docs", "?x=1"), {
+    redirect: "/deck/demo/docs/?x=1",
+  });
+  assert.equal(resolvePath(repo, "/deck/demo/img/"), null);
 });
 
 test("rebuilding an outer project keeps a project nested in its output", async () => {
@@ -217,10 +226,11 @@ test("a project that ships the file at its PDF path is marked so nothing generat
   const { repo, env } = fixture({ main: bundleProject(), demo: shipped });
   await buildAll(repo, { env });
   assert.deepEqual(routeTables(repo)["deck-gate"], [
-    { output: "deck", build: "bundle", pdf: "/deck.pdf" },
+    { output: "deck", build: "bundle", folders: [], pdf: "/deck.pdf" },
     {
       output: "deck/demo",
       build: "static",
+      folders: ["docs"],
       pdf: "/deck/demo.pdf",
       ownPdf: true,
     },
