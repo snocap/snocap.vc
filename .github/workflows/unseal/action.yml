@@ -1,0 +1,42 @@
+name: "Unseal"
+description: "Install dependencies, unseal the vault and run the gate tests"
+inputs:
+  site-content-key:
+    description: "SITE_CONTENT_KEY; scoped to the steps that need it"
+    required: true
+  site-content-key-next:
+    description: "SITE_CONTENT_KEY_NEXT, set only during a key rotation; empty means absent"
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version-file: ".node-version"
+        cache: npm
+
+    - name: Install dependencies
+      shell: bash
+      run: npm ci
+
+    # --strict exits 1 naming SITE_CONTENT_KEY when the secret is missing.
+    - name: Unseal
+      shell: bash
+      env:
+        SITE_CONTENT_KEY: ${{ inputs.site-content-key }}
+        SITE_CONTENT_KEY_NEXT: ${{ inputs.site-content-key-next }}
+      run: npm run vault -- unseal --strict
+
+    # Test names describe gate behaviour, so the full output stays in a runner
+    # temp file; the log shows only the counts.
+    - name: Gate tests
+      shell: bash
+      run: |
+        log="$RUNNER_TEMP/gate-tests.log"
+        status=0
+        npm run test:gates -- --test-reporter=tap >"$log" 2>&1 || status=$?
+        grep -E '^(#|ℹ) (tests|pass|fail|cancelled|skipped)' "$log" || true
+        echo "exit status: $status"
+        exit "$status"

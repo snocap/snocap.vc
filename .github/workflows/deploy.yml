@@ -1,0 +1,105 @@
+name: Deploy to GitHub Pages
+
+on:
+  # Nightly, at midnight, to pull in new dynamic content
+  schedule:
+    - cron: "0 0 * * *"
+
+  # Trigger deployment after the lint-and-build workflow completes
+  workflow_run:
+    workflows: ["Lint and Build"]
+    branches: [main]
+    types: [completed]
+
+  # Allow manual triggers
+  workflow_dispatch:
+
+# Sets permissions of the GITHUB_TOKEN to allow deployment to GitHub Pages
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Allow only one concurrent deployment
+concurrency:
+  group: "pages"
+  cancel-in-progress: true
+
+env:
+  HUSKY: 0
+  PUBLIC_TURNSTILE_SITE_KEY: ${{ secrets.PUBLIC_TURNSTILE_SITE_KEY }}
+
+jobs:
+  deploy:
+    # Only run if the lint-and-build workflow succeeded or was manually triggered
+    if: ${{ github.event.workflow_run.conclusion == 'success' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    # Pinned: ubuntu-latest moved to 26.04, whose ghostscript 10.06 cannot open
+    # compress-pdf.mjs's output file ("Unable to open the initial device"), and the
+    # deck size budget is calibrated against noble's gs 10.02.1.
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup and build
+        uses: ./.github/workflows/setup
+        # Schema-read PAT used by scripts/generate-sectors.mjs to refresh the
+        # /apply sector list from Airtable. If unset, the committed
+        # src/data/sectors.ts is used as-is. The base and table ids are Actions
+        # secrets, so they stay out of the source and are masked in logs; only
+        # this step receives them.
+        env:
+          AIRTABLE_TOKEN: ${{ secrets.AIRTABLE_TOKEN }}
+          AIRTABLE_SECTORS_BASE: ${{ secrets.AIRTABLE_SECTORS_BASE }}
+          AIRTABLE_SECTORS_TABLE: ${{ secrets.AIRTABLE_SECTORS_TABLE }}
+        with:
+          node-version-file: ".node-version"
+
+      - name: Check artifact contents
+        run: |
+          status=0
+          for path in dist/deck dist/deck.pdf dist/dataroom; do
+            if [ -e "$path" ]; then
+              echo "::error::$path must not be in the Pages artifact"
+              status=1
+            fi
+          done
+          exit $status
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "./dist"
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Purge Cloudflare cache
+        run: |
+          curl -s -X POST \
+            "https://api.cloudflare.com/client/v4/zones/${{ secrets.CLOUDFLARE_ZONE_ID }}/purge_cache" \
+            -H "Authorization: Bearer ${{ secrets.CLOUDFLARE_API_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            --data '{"purge_everything":true}'
+
+  keepalive:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Keep workflow alive using GitHub API
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TIME_ELAPSED: 45
+        run: |
+          bash .github/scripts/keepalive.sh

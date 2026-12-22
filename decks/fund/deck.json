@@ -1,0 +1,67 @@
+{
+  "title": "deck.title",
+  "output": "deck",
+  "pdf": "/deck.pdf",
+  "slides": [
+    {
+      "module": "part-1.jsx",
+      "export": "Slide01"
+    },
+    {
+      "module": "part-1.jsx",
+      "export": "Slide02"
+    },
+    {
+      "module": "part-1.jsx",
+      "export": "Slide03"
+    },
+    {
+      "module": "part-1.jsx",
+      "export": "Slide04"
+    },
+    {
+      "module": "part-2.jsx",
+      "export": "Slide05"
+    },
+    {
+      "module": "part-2.jsx",
+      "export": "Slide06"
+    },
+    {
+      "module": "part-2.jsx",
+      "export": "Slide07"
+    },
+    {
+      "module": "part-3.jsx",
+      "export": "Slide08"
+    },
+    {
+      "module": "part-3.jsx",
+      "export": "Slide09"
+    },
+    {
+      "module": "part-3.jsx",
+      "export": "Slide10"
+    },
+    {
+      "module": "part-3.jsx",
+      "export": "Slide11"
+    },
+    {
+      "module": "part-3.jsx",
+      "export": "Slide12"
+    },
+    {
+      "module": "part-4.jsx",
+      "export": "Slide13"
+    },
+    {
+      "module": "part-4.jsx",
+      "export": "Slide14"
+    },
+    {
+      "module": "part-4.jsx",
+      "export": "Slide15"
+    }
+  ]
+}

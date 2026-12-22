@@ -1,0 +1,72 @@
+name: Lint and Build
+
+on:
+  push:
+    branches:
+      - main
+      - next
+  workflow_dispatch:
+env:
+  HUSKY: 0
+  PUBLIC_TURNSTILE_SITE_KEY: ${{ secrets.PUBLIC_TURNSTILE_SITE_KEY }}
+
+permissions:
+  contents: write
+  id-token: write
+
+# Two merges seconds apart each start a run, and the older run's auto-commit
+# push is rejected as non-fast-forward. A newer push to the same branch cancels
+# the older run instead.
+concurrency:
+  group: lint-and-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-build:
+    # Pinned: ubuntu-latest moved to 26.04, whose ghostscript 10.06 cannot open
+    # compress-pdf.mjs's output file ("Unable to open the initial device"), and the
+    # deck size budget is calibrated against noble's gs 10.02.1.
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup and build
+        uses: ./.github/workflows/setup
+        with:
+          node-version-file: ".node-version"
+
+      - name: Set up Git
+        run: |
+          git config --global user.name "GitHub Actions"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Run format
+        run: npm run format
+
+      - name: Check for changes
+        id: git-check
+        run: |
+          # Stage only tracked files and the regenerated charts, then count what
+          # was staged: untracked build output is never committed, so it must
+          # not count as a change either.
+          git add -u
+          git add public/assets/charts
+          git diff --cached --name-status
+          echo "changes=$(git diff --cached --name-only | wc -l)" >> $GITHUB_OUTPUT
+
+      - name: Commit and push if changes
+        if: steps.git-check.outputs.changes != '0'
+        run: |
+          # Refuse an index the vault check fails.
+          npm run vault:check -- --staged
+          git commit -m "chore: lint and build"
+          # The branch may have moved since checkout (a run cancelled too late
+          # to stop): rebase onto it rather than fail the push.
+          git pull --rebase origin "$GITHUB_REF_NAME"
+          git push origin "HEAD:$GITHUB_REF_NAME"
+          echo "Build canceled due to changes pushed."
+          exit 0

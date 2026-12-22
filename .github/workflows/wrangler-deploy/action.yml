@@ -1,0 +1,35 @@
+name: "Wrangler deploy"
+description: "Deploy one gate from .private/src/workers, printing only the exit status and error codes"
+inputs:
+  gate:
+    description: "Directory name under .private/src/workers"
+    required: true
+  args:
+    description: "Extra arguments for wrangler deploy"
+    required: false
+    default: ""
+  api-token:
+    required: true
+  account-id:
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: Deploy
+      shell: bash
+      working-directory: .private/src/workers/${{ inputs.gate }}
+      env:
+        CLOUDFLARE_API_TOKEN: ${{ inputs.api-token }}
+        CLOUDFLARE_ACCOUNT_ID: ${{ inputs.account-id }}
+      run: |
+        log="$RUNNER_TEMP/wrangler-${{ inputs.gate }}.log"
+        set +e
+        npx --yes wrangler@4 deploy ${{ inputs.args }} >"$log" 2>&1
+        status=$?
+        set -e
+        echo "wrangler deploy exit $status"
+        if [ "$status" -ne 0 ]; then
+          grep -oE '\[code: [0-9]+\]' "$log" | sort -u || true
+          exit "$status"
+        fi

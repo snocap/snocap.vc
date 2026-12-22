@@ -1,0 +1,25 @@
+name: Live Checks
+on:
+  workflow_dispatch:
+    inputs:
+      set:
+        description: "deploy: post-deploy checks; all: every check"
+        type: choice
+        options: [all, deploy]
+        default: all
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/workflows/unseal
+        with:
+          site-content-key: ${{ secrets.SITE_CONTENT_KEY }}
+          site-content-key-next: ${{ secrets.SITE_CONTENT_KEY_NEXT }}
+
+      # The sealed live checks (vault/ops); prints counts and probe numbers only.
+      - name: Smoke check
+        env:
+          SET: ${{ inputs.set }}
+        run: node .private/src/ops/smoke.mjs --set "$SET"

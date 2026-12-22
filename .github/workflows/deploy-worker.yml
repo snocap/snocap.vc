@@ -1,0 +1,94 @@
+name: Deploy Deck Gate Worker
+on:
+  push:
+    branches: [main]
+    paths:
+      - "decks/**"
+      - "scripts/deck/**"
+      - "scripts/generate-pdf.mjs"
+      - "scripts/compress-pdf.mjs"
+      - "scripts/optimize-deck-images.mjs"
+      - "scripts/check-deck-budget.mjs"
+      - ".github/workflows/deploy-worker.yml"
+      - ".github/workflows/unseal/**"
+      - ".github/workflows/wrangler-deploy/**"
+      - "scripts/vault/**"
+      - "vault/decks/**"
+      - "vault/site/**"
+      - "vault/ops/**"
+      - "public/assets/fonts/**"
+      - "package-lock.json"
+      - "vault/gates/deck/**"
+      - "vault/gates/shared/**"
+  workflow_dispatch:
+
+# Deploys of this Worker run one at a time, in order, so an older build can
+# never finish last and overwrite a newer one.
+concurrency:
+  group: deploy-deck-gate
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # Pinned: ubuntu-latest moved to 26.04, whose ghostscript 10.06 cannot open
+    # compress-pdf.mjs's output file, and the deck size budget is calibrated
+    # against noble's gs 10.02.1.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/workflows/unseal
+        with:
+          site-content-key: ${{ secrets.SITE_CONTENT_KEY }}
+          site-content-key-next: ${{ secrets.SITE_CONTENT_KEY_NEXT }}
+
+      - name: Verify deck assets
+        run: bash scripts/ci/quiet.sh verify-deck npm run verify-deck
+
+      - name: Build deck
+        env:
+          SITE_CONTENT_KEY: ${{ secrets.SITE_CONTENT_KEY }}
+          SITE_CONTENT_KEY_NEXT: ${{ secrets.SITE_CONTENT_KEY_NEXT }}
+        run: bash scripts/ci/quiet.sh deck-build npm run deck -- build fund
+
+      - name: Optimize deck images
+        run: bash scripts/ci/quiet.sh optimize-deck npm run optimize-deck
+
+      # compress-pdf.mjs needs ghostscript, or the budget check below fails.
+      - name: Install ghostscript
+        run: |
+          if ! command -v gs >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ghostscript
+          fi
+          gs --version
+
+      - name: Generate deck PDF
+        run: bash scripts/ci/quiet.sh deck-pdf npm run pdf
+
+      - name: Check deck size budgets
+        run: bash scripts/ci/quiet.sh check-deck npm run check:deck
+
+      # A hash of the deck's tracked inputs (scripts/deck/version.mjs), echoed
+      # back as X-Deck-Version.
+      - name: Deck version
+        id: version
+        run: echo "value=$(npm run --silent deck -- version fund)" >> "$GITHUB_OUTPUT"
+
+      # Refuse to deploy a Worker with no deck behind it or no version to echo.
+      - name: Check deploy inputs
+        env:
+          DECK_VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          test -n "$DECK_VERSION" || { echo "deck version is empty"; exit 1; }
+          test -f .private/out/deck-gate/deck/index.html || { echo "built deck is missing"; exit 1; }
+
+      - uses: ./.github/workflows/wrangler-deploy
+        with:
+          gate: deck-gate
+          args: --var DECK_VERSION:${{ steps.version.outputs.value }}
+          api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      # The sealed live checks (vault/ops); prints counts and probe numbers only.
+      - name: Smoke check
+        run: node .private/src/ops/smoke.mjs --set deploy --gate deck --deck-version "${{ steps.version.outputs.value }}"

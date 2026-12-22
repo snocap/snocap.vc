@@ -1,0 +1,66 @@
+name: Test Workers
+
+on:
+  push:
+    branches: [main, next]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  public:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ".node-version"
+          cache: npm
+      - run: npm ci
+      - name: Prettier
+        run: npx prettier --check .
+      - name: Vault check
+        run: npm run vault:check
+      # Includes the vault engine and envelope tests, which use fixture keys.
+      - name: Tests
+        run: npm test
+      - name: Build public site
+        run: npm run build
+
+  # Fork and Dependabot PRs get no secrets, so they skip the gates job.
+  gates-skipped:
+    if: github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]')
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "::notice title=Gates skipped::This PR comes from a fork or Dependabot, so the gates job did not run."
+
+  gates:
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/workflows/unseal
+        with:
+          site-content-key: ${{ secrets.SITE_CONTENT_KEY }}
+          site-content-key-next: ${{ secrets.SITE_CONTENT_KEY_NEXT }}
+
+      - name: Build deck
+        env:
+          SITE_CONTENT_KEY: ${{ secrets.SITE_CONTENT_KEY }}
+          SITE_CONTENT_KEY_NEXT: ${{ secrets.SITE_CONTENT_KEY_NEXT }}
+        run: bash scripts/ci/quiet.sh deck-build npm run deck -- build fund
+
+      # Bundles each gate locally; nothing is uploaded and no artifact is kept.
+      - name: Wrangler checks
+        run: |
+          for gate in deck-gate dataroom-gate link followup; do
+            log="$RUNNER_TEMP/wrangler-check-$gate.log"
+            set +e
+            (cd ".private/src/workers/$gate" && npx --yes wrangler@4 deploy --dry-run --outdir "$RUNNER_TEMP/bundle-$gate") >"$log" 2>&1
+            status=$?
+            set -e
+            echo "$gate: wrangler check exit $status"
+            if [ "$status" -ne 0 ]; then
+              grep -oE '\[code: [0-9]+\]' "$log" | sort -u || true
+              exit "$status"
+            fi
+          done

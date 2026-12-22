@@ -1,0 +1,44 @@
+name: Deploy Data Room Gate Worker
+on:
+  push:
+    branches: [main]
+    paths:
+      - "vault/gates/dataroom/**"
+      - "vault/gates/shared/**"
+      - "scripts/vault/**"
+      - "vault/ops/**"
+  workflow_dispatch:
+
+# Deploys of this Worker run one at a time, in order, so an older build can
+# never finish last and overwrite a newer one.
+concurrency:
+  group: deploy-dataroom-gate
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/workflows/unseal
+        with:
+          site-content-key: ${{ secrets.SITE_CONTENT_KEY }}
+          site-content-key-next: ${{ secrets.SITE_CONTENT_KEY_NEXT }}
+      # The Worker lists nothing without its folder secret; refuse before deploying.
+      - name: Check Worker secrets
+        working-directory: .private/src/workers/dataroom-gate
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          names="$(npx --yes wrangler@4 secret list --format json 2>/dev/null | jq -r '.[].name')" || { echo "secret list failed"; exit 1; }
+          grep -qx DATAROOM_FOLDER_ID <<<"$names" || { echo "DATAROOM_FOLDER_ID is not set"; exit 1; }
+      - uses: ./.github/workflows/wrangler-deploy
+        with:
+          gate: dataroom-gate
+          api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      # The sealed live checks (vault/ops); prints counts and probe numbers only.
+      - name: Smoke check
+        run: node .private/src/ops/smoke.mjs --set deploy --gate dataroom
